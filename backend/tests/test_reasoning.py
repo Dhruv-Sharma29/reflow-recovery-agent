@@ -48,7 +48,7 @@ from app.models.payment_event import (
 )
 from app.policy.result import EscalationReason, PolicyAction, PolicyDecision
 from app.reasoning.engine import RecoveryReasoner, _build_fallback, _parse_nim_response
-from app.reasoning.result import ReasoningResult
+from app.reasoning.result import FallbackReason, ReasoningResult
 
 
 # ---------------------------------------------------------------------------
@@ -1007,3 +1007,19 @@ class TestCredentialSafety:
         assert secret_key not in (result.error or "")
         assert secret_key not in result.explanation
         assert secret_key not in result.recommendation
+
+
+class TestThinkingModeAndTruncation:
+    def test_thinking_is_disabled(self, reasoner, payment_event, classification, policy_allowed):
+        with patch.object(httpx.Client, "post", return_value=_make_httpx_response(_mock_nim_success())) as post:
+            reasoner.analyze(payment_event, classification, policy_allowed)
+        sent = post.call_args.kwargs["json"]
+        assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+    def test_truncated_output_is_its_own_fallback(self, reasoner, payment_event, classification, policy_allowed):
+        body = _mock_nim_success()
+        body["choices"][0]["finish_reason"] = "length"
+        with patch.object(httpx.Client, "post", return_value=_make_httpx_response(body)):
+            result = reasoner.analyze(payment_event, classification, policy_allowed)
+        assert result.is_fallback is True
+        assert result.fallback_reason == FallbackReason.TRUNCATED

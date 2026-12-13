@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.dashboard import _audit_logger
 from app.main import app
@@ -19,7 +19,7 @@ from app.models.payment_event import FailureCategory
 from app.policy.engine import RecoveryPolicyEngine
 from app.recommendation.engine import _event_prompt
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 class TestPermittedActionMenu:

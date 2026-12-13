@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.classifier.engine import FailureClassifier
 from app.executor.base import _EXECUTABLE_ACTIONS
@@ -27,7 +27,7 @@ from app.policy.engine import RecoveryPolicyEngine
 from app.policy.result import PolicyAction
 from app.razorpay.executor import _CHARGE_ACTIONS, _LINK_ACTIONS
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 def _abandoned(code: str = "CHECKOUT_ABANDONED") -> FailedTransactionEvent:

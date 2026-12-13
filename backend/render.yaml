@@ -1,6 +1,14 @@
-# One-click backend deploy. A persistent disk is not optional: without it
-# every restart would wipe the append-only audit log and the idempotency
-# ledger that stops a payment being retried twice.
+# One-click backend deploy on Render's free plan.
+#
+# The free plan has an ephemeral filesystem and cannot attach a disk
+# (https://render.com/docs/free), so the SQLite audit log and idempotency
+# ledger are wiped on every spin-down, restart and redeploy. That is
+# acceptable for a mock-executor demo and NOT for anything that moves money.
+# For durable state, either:
+#   - switch to a paid plan and add back a disk (single instance only):
+#       disk: { name: reflow-data, mountPath: /data, sizeGB: 1 }
+#     with DATABASE_URL=sqlite:////data/recovery.db, or
+#   - port audit/store.py and persistence/store.py to managed Postgres.
 services:
   - type: web
     name: reflow-api
@@ -9,22 +17,31 @@ services:
     dockerContext: .
     plan: free
     healthCheckPath: /health
-    disk:
-      name: reflow-data
-      mountPath: /data
-      sizeGB: 1
     envVars:
+      # Production disables /reset and the scheduler clock override, and the
+      # API refuses to boot without API_SECRET_KEY and RAZORPAY_WEBHOOK_SECRET.
+      - key: ENVIRONMENT
+        value: production
       - key: DATABASE_URL
-        value: sqlite:////data/recovery.db
+        value: sqlite:////tmp/recovery.db
       # Comma-separated, no trailing slash, scheme included. The browser
       # blocks every request from an origin that is not listed here, so this
       # must name the exact Vercel domain the UI is served from. Vercel's
       # per-deployment preview URLs each count as a separate origin.
       - key: CORS_ALLOW_ORIGINS
         value: https://reflow-recovery-agent.vercel.app
-      # Must match VITE_API_KEY in the Vercel project. Leave unset to run the
-      # API unauthenticated.
+      # Required. Every dashboard route returns 503 without it. Note that the
+      # browser bundle's VITE_API_KEY is public, so this only gates demo use.
       - key: API_SECRET_KEY
+        sync: false
+      # Required in production: the webhook's only authentication.
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: EXECUTOR_MODE
+        value: mock
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
         sync: false
       - key: NIM_API_KEY
         sync: false

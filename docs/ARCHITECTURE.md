@@ -40,7 +40,7 @@ FailedTransactionEvent
    6. Outreach            customer contact, only for actions that warrant it.
         │                 A silent rail retry is not contact.
         │
-   7. Audit               append-only, hash-chained. Written last, always.
+   7. Audit               append-only, hash-chained. (Outreach currently runs after it; see Known gaps.)
 ```
 
 `action_source` and `delay_source` record whether policy or the model chose,
@@ -96,8 +96,11 @@ escalated for manual handling and never retried automatically.
 |---|---|
 | The model cannot authorise recovery | `automatic_recovery_allowed` is set by policy only; step 3b cannot touch it |
 | The model cannot invent an action | Suggestion must be in `permitted_actions` |
-| An unsure model cannot override | `MODEL_ACTION_CHOICE_MIN_CONFIDENCE`, default 0.7 |
-| A payment is never executed twice | SHA-256 idempotency key, in-memory cache plus durable ledger |
+| An unsure model cannot override | `MODEL_ACTION_CHOICE_MIN_CONFIDENCE`, default 0.7 (self-reported, uncalibrated) |
+| Amount caps compare like with like | `currency` is `Literal["INR"]`; a non-INR webhook is acknowledged and not acted on |
+| Demo controls cannot run in production | `/reset` and `run-scheduled?now=` return 403 when `ENVIRONMENT=production` (the default); demo batches use an isolated in-memory store |
+| The webhook authenticates by signature alone | Separate `/webhooks` router without the dashboard key; HMAC-SHA256 over the raw body |
+| A replayed event is not executed twice | SHA-256 idempotency key, in-memory cache plus durable ledger. **Not yet race-safe or server-keyed; see Known gaps** |
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash |
@@ -111,15 +114,35 @@ escalated for manual handling and never retried automatically.
 Raw `sqlite3`, no ORM.
 
 - `audit_log` — append-only. `previous_hash` + `record_hash` form the chain.
-- `execution_ledger` — idempotency key → outcome. Survives restarts, which is
-  what makes double-charging structurally impossible rather than unlikely.
-- `recovery_attempts` — attempt history, read from the store and never from
-  the event payload, so a caller cannot claim a lower retry count.
+- `execution_ledger` — idempotency key → outcome. Survives restarts. The key
+  still includes client-supplied fields and is written after execution, so
+  this does not yet make double-charging impossible (see Known gaps).
+- `recovery_attempts` — attempt history. Policy does **not** read it yet: the
+  retry cap uses the event's `attempt_number` (see Known gaps).
 - `scheduled_jobs` — deferred retries with their eligibility time.
 
-Deployment note: this requires a **persistent disk**. On ephemeral serverless
-storage the audit chain and the idempotency ledger would reset per instance,
-which reintroduces exactly the double-charge risk they exist to prevent.
+Deployment note: durable state needs a **persistent disk** (a paid Render
+plan) or a Postgres port. The free-plan blueprint is ephemeral and suitable
+for the mock-executor demo only.
+
+### Known gaps
+
+These guarantees are not yet structural, and are the next work item:
+
+- **Attempt count is client-supplied.** Policy reads `attempt_number` from the
+  request; the webhook hard-codes 1, so caps never trigger on live traffic.
+  Fix: count from `recovery_attempts` server-side.
+- **Idempotency is client-keyed and racy.** `event_id` and `attempt_number`
+  are in the key, and the ledger row is written after execution, so two
+  concurrent calls can both execute. Fix: server-derived key, UNIQUE
+  constraint, reserve-before-execute.
+- **Cooldowns are published, not enforced** by policy against the last
+  attempt time.
+- **Webhook redeliveries rerun the pipeline**: there is no dedup on
+  `x-razorpay-event-id`, and `payment.captured` does not cancel pending jobs.
+- **Outreach runs after the audit write** and on non-success outcomes.
+- **One public credential.** `VITE_API_KEY` ships in the browser bundle and
+  equals `API_SECRET_KEY`, which also unlocks `/process` and `/run-ab`.
 
 ---
 

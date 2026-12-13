@@ -235,3 +235,26 @@ class TestRecommendationPipelineBoundary:
         assert history.last_outcome == "recovered"
         assert history.last_failure_category == "insufficient_funds"
         assert not hasattr(history, "customer_id")
+
+
+class TestThinkingModeAndTruncation:
+    def test_thinking_is_disabled(self):
+        recommender = RecoveryRecommender(nim_api_key="key", nim_base_url=URL, nim_model="m")
+        with patch.object(httpx.Client, "post", return_value=_response(_body())) as post:
+            recommender.recommend(_event())
+        assert post.call_args.kwargs["json"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+    def test_truncated_output_is_its_own_fallback(self):
+        from app.recommendation.result import RecommendationFallbackReason
+
+        truncated = httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "{\"revenue_at"}, "finish_reason": "length"}]},
+            request=httpx.Request("POST", URL),
+        )
+        recommender = RecoveryRecommender(nim_api_key="key", nim_base_url=URL, nim_model="m")
+        with patch.object(httpx.Client, "post", return_value=truncated):
+            result = recommender.recommend(_event())
+        assert result.is_fallback is True
+        assert result.suggested_action is None
+        assert result.fallback_reason == RecommendationFallbackReason.TRUNCATED

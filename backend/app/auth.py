@@ -10,7 +10,8 @@ api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 def get_api_key(api_key_header: str | None = Security(api_key_header)) -> str | None:
     """Require a key, except for explicitly enabled local development."""
-    if not settings.api_secret_key:
+    expected = settings.api_secret_key.get_secret_value()
+    if not expected:
         if settings.environment == "development" and settings.allow_unauthenticated_development:
             return None
         raise HTTPException(
@@ -24,7 +25,7 @@ def get_api_key(api_key_header: str | None = Security(api_key_header)) -> str | 
             detail="Missing X-API-Key header",
         )
 
-    if not hmac.compare_digest(api_key_header.encode("utf-8"), settings.api_secret_key.encode("utf-8")):
+    if not hmac.compare_digest(api_key_header.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Could not validate credentials",

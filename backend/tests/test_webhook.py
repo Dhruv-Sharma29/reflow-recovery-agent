@@ -19,6 +19,7 @@ from app.config import settings
 from app.main import app
 from app.razorpay.webhook import WebhookRejected, parse_failed_payment
 
+# Deliberately unauthenticated: Razorpay sends a signature, never X-API-Key.
 client = TestClient(app)
 
 SECRET = "whsec_test_123"
@@ -52,7 +53,7 @@ def _post(raw: bytes, signature: str | None):
     headers = {"Content-Type": "application/json"}
     if signature is not None:
         headers["X-Razorpay-Signature"] = signature
-    return client.post("/api/dashboard/webhook/razorpay", content=raw, headers=headers)
+    return client.post("/webhooks/razorpay", content=raw, headers=headers)
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +62,17 @@ def _secret(monkeypatch):
 
 
 class TestSignatureIsTheBoundary:
+    def test_the_dashboard_key_is_not_required(self) -> None:
+        """Regression: the route once sat behind get_api_key and 401'd every delivery."""
+        raw = _body()
+        response = _post(raw, _sign(raw))
+        assert response.status_code == 200, response.text
+        assert "X-API-Key" not in client.headers
+
+    def test_the_old_dashboard_path_is_gone(self) -> None:
+        raw = _body()
+        assert client.post("/api/dashboard/webhook/razorpay", content=raw).status_code in (401, 404)
+
     def test_a_correctly_signed_payload_is_processed(self) -> None:
         raw = _body()
         response = _post(raw, _sign(raw))
@@ -136,3 +148,24 @@ class TestPayloadMapping:
         event = parse_failed_payment(_body(method="wallet_xyz"))
         assert event is not None
         assert event.razorpay_payment_id == "pay_live_001"
+
+
+class TestCurrencyAndShape:
+    def test_a_foreign_currency_is_acknowledged_not_chased(self) -> None:
+        """A USD amount would otherwise be compared against a paise cap."""
+        raw = _body(currency="USD", amount=499900)
+        response = _post(raw, _sign(raw))
+        assert response.status_code == 200
+        assert response.json()["processed"] is False
+
+    def test_an_invalid_amount_is_a_400_not_a_500(self) -> None:
+        raw = _body(amount=0)
+        assert _post(raw, _sign(raw)).status_code == 400
+
+
+def test_the_event_model_refuses_other_currencies() -> None:
+    from pydantic import ValidationError
+    from app.models.payment_event import FailedTransactionEvent
+
+    with pytest.raises(ValidationError):
+        FailedTransactionEvent.model_validate({"currency": "USD"})

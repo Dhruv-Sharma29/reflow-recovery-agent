@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -95,7 +95,9 @@ class FailedTransactionEvent(BaseModel):
     amount: int = Field(
         ..., ge=100, description="Amount in smallest currency unit (paise)"
     )
-    currency: str = Field(default="INR", description="ISO 4217 currency code")
+    # INR only: every amount cap in policy and the executor is in paise, so a
+    # USD 4,999.00 event would otherwise pass under the Rs 5,000 cap.
+    currency: Literal["INR"] = Field(default="INR", description="ISO 4217 currency code")
     payment_method: PaymentMethod = Field(
         ..., description="upi, card, or netbanking"
     )

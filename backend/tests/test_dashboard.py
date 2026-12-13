@@ -10,11 +10,11 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 # ---------------------------------------------------------------------------

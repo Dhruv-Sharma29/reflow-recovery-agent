@@ -352,7 +352,7 @@ class RazorpayTestExecutor(RecoveryExecutor):
             response = self._client.post(
                 f"{_API_ROOT}{path}",
                 json=body,
-                auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                auth=(settings.razorpay_key_id, settings.razorpay_key_secret.get_secret_value()),
             )
             response.raise_for_status()
             return response.json(), None

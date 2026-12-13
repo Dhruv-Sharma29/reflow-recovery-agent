@@ -32,6 +32,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.config import settings
 from app.models.payment_event import (
     FailedTransactionEvent,
@@ -60,7 +62,7 @@ def verify_signature(raw_body: bytes, signature: str | None) -> None:
     as "skip the check" — an endpoint that silently accepts unsigned input
     would let anyone inject payment events into the pipeline.
     """
-    secret = settings.razorpay_webhook_secret
+    secret = settings.razorpay_webhook_secret.get_secret_value()
     if not secret:
         raise WebhookRejected(
             "razorpay_webhook_secret is not configured; refusing to accept "
@@ -130,6 +132,13 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
         )
         return None
 
+    currency = str(entity.get("currency") or "INR").upper()
+    if currency != "INR":
+        # Policy caps are in paise; acting on another currency would compare
+        # dollars against a rupee cap. Acknowledge so Razorpay stops retrying.
+        logger.warning("Webhook: %s is %s, not INR; needs manual handling", payment_id, currency)
+        return None
+
     error = entity.get("error_code") or entity.get("error_reason") or "UNKNOWN"
     created = entity.get("created_at")
     timestamp = (
@@ -139,6 +148,14 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
     )
 
     notes = entity.get("notes") or {}
+    try:
+        return _build_event(entity, notes, payment_id, error, timestamp)
+    except ValidationError as exc:
+        # 400, not 500: a malformed payload will never succeed on redelivery.
+        raise WebhookRejected(f"payment.failed payload is invalid: {exc.error_count()} error(s)") from exc
+
+
+def _build_event(entity, notes, payment_id, error, timestamp) -> FailedTransactionEvent:
     return FailedTransactionEvent(
         event_id=f"evt_wh_{payment_id}",
         razorpay_payment_id=str(payment_id),
@@ -150,7 +167,7 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
             else TransactionType.ONE_TIME
         ),
         amount=int(entity.get("amount") or 0),
-        currency=str(entity.get("currency") or "INR"),
+        currency="INR",
         payment_method=_method(entity.get("method")),
         error_code=str(error),
         error_description=str(

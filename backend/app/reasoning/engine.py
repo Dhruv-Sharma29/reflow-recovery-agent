@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 
-from app.nim_retry import with_retries
+from app.nim_retry import NO_THINKING, finish_reason, with_retries
 
 from app.classifier.result import ClassificationResult
 from app.config import settings
@@ -361,7 +361,7 @@ class RecoveryReasoner:
         timeout: float = _DEFAULT_TIMEOUT,
     ) -> None:
         self._api_key = (
-            nim_api_key if nim_api_key is not None else settings.nim_api_key
+            nim_api_key if nim_api_key is not None else settings.nim_api_key.get_secret_value()
         )
         self._base_url = (
             nim_base_url if nim_base_url is not None else settings.nim_base_url
@@ -457,9 +457,11 @@ class RecoveryReasoner:
                 {"role": "user", "content": user_prompt},
             ],
             "max_tokens": 256,
-            "temperature": 0.6,
+            # Instruct-mode sampling from the model card, not thinking-mode.
+            "temperature": 0.2,
             "top_p": 0.95,
             "response_format": {"type": "json_object"},
+            **NO_THINKING,
         }
 
         headers = {
@@ -519,6 +521,15 @@ class RecoveryReasoner:
                 f"Unexpected error: {exc}",
                 classification=classification,
                 fallback_reason=FallbackReason.NETWORK_FAILURE,
+            )
+
+        if finish_reason(raw_body) == "length":
+            return _build_fallback(
+                policy_decision,
+                self._model,
+                "NIM output truncated (finish_reason=length)",
+                classification=classification,
+                fallback_reason=FallbackReason.TRUNCATED,
             )
 
         result = _parse_nim_response(

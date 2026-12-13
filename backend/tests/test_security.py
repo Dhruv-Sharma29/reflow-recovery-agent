@@ -10,7 +10,7 @@ import json
 
 import pytest
 from pydantic import ValidationError
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.classifier.engine import FailureClassifier
 from app.classifier.result import ClassificationResult, ClassificationCertainty
@@ -47,7 +47,7 @@ def valid_event():
 
 @pytest.fixture
 def test_client():
-    return TestClient(app)
+    return authed_client(app)
 
 
 class TestSecurityHardening:

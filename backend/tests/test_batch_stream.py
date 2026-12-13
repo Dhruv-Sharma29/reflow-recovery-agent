@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 def _drain(count: int = 8, seed: int = 5, **extra) -> tuple[list, list]:

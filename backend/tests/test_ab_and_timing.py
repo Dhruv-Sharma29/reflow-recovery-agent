@@ -8,13 +8,13 @@ rather than its generated id.
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.dashboard import _ab_note
 from app.executor.mock import _capture_succeeds
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 class TestCaptureModel:
@@ -279,12 +279,21 @@ class TestArmsAreIsolated:
     """
 
     def _leave_jobs_pending(self) -> int:
+        # Demo batches no longer touch the live store, so queue real work the
+        # way production does: through the request pipeline.
+        from app.dashboard import _fresh_batch, _pipeline
+
         client.post("/api/dashboard/reset")
-        client.post(
-            "/api/dashboard/run-batch",
-            params={"count": 60, "seed": 3, "run_scheduler": False},
-        )
+        for event in _fresh_batch(60, seed=3):
+            _pipeline.process(event)
         return client.get("/api/dashboard/scheduled").json()["count"]
+
+    def test_a_demo_batch_does_not_consume_the_live_queue(self) -> None:
+        """Regression: /run-batch once swept the shared queue a year ahead."""
+        before = self._leave_jobs_pending()
+        assert before > 0
+        client.post("/api/dashboard/run-batch", params={"count": 20, "seed": 5})
+        assert client.get("/api/dashboard/scheduled").json()["count"] == before
 
     def test_pending_jobs_do_not_leak_into_an_arm(self) -> None:
         assert self._leave_jobs_pending() > 0, "fixture must leave work queued"

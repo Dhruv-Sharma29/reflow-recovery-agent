@@ -49,7 +49,7 @@ def check_credentials(timeout: float = 10.0) -> dict[str, Any]:
     """
     now = datetime.now(timezone.utc).isoformat()
     key_id = settings.razorpay_key_id
-    key_secret = settings.razorpay_key_secret
+    key_secret = settings.razorpay_key_secret.get_secret_value()
 
     base: dict[str, Any] = {
         "executor_mode": settings.executor_mode,

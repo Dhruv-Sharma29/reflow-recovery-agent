@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from app.dashboard_models import DashboardResponse, AuditLogResponse, _pipeline_to_response
@@ -64,6 +65,10 @@ router = APIRouter(
     tags=["dashboard"],
     dependencies=[Depends(get_api_key)]
 )
+
+# Razorpay cannot send X-API-Key: the HMAC signature is this router's only
+# authentication, so it must never carry the dashboard dependency.
+webhook_router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 # ---------------------------------------------------------------------------
 # Shared pipeline instance (in-memory SQLite, mock executor)
@@ -105,54 +110,28 @@ _pipeline = RecoveryPipeline(
     outreach=SimulatedOutreachDispatcher(),
 )
 
-# Batch pipeline: identical to the request pipeline except its reasoner has
-# no API key, so it never makes a live LLM call. Reasoning is advisory only —
-# it cannot change an outcome or an amount — so skipping it leaves every
-# batch metric identical while keeping a 500-event run fast. Opt back in per
-# request with ?explain=true.
-_fast_pipeline = RecoveryPipeline(
-    classifier=FailureClassifier(),
-    policy_engine=RecoveryPolicyEngine(),
-    recommender=RecoveryRecommender(nim_api_key=""),
-    reasoner=RecoveryReasoner(nim_api_key=""),
-    executor=_make_executor(state_store=_state_store),
-    escalation_handler=EscalationHandler(),
-    audit_logger=_audit_logger,
-    state_store=_state_store,
-    outreach=SimulatedOutreachDispatcher(),
-)
-
-# Control arm for A/B: identical to the request pipeline except the advisor
-# is not allowed to choose the action, so the two arms differ by exactly one
-# variable.
-_control_pipeline = RecoveryPipeline(
-    classifier=FailureClassifier(),
-    policy_engine=RecoveryPolicyEngine(),
-    reasoner=RecoveryReasoner(),
-    executor=_make_executor(_state_store),
-    escalation_handler=EscalationHandler(),
-    audit_logger=_audit_logger,
-    state_store=_state_store,
-    outreach=SimulatedOutreachDispatcher(),
-    recommender=RecoveryRecommender(),
-    allow_model_action_choice=False,
-)
-
 def _arm_pipeline(
-    state_store: RecoveryStateStore, *, allow_model_action_choice: bool
+    state_store: RecoveryStateStore,
+    *,
+    allow_model_action_choice: bool = True,
+    live_llm: bool = True,
 ) -> RecoveryPipeline:
-    """One arm of the A/B, bound to its own isolated state.
+    """A pipeline bound to its own isolated state: an A/B arm or a demo batch.
 
-    Everything is shared with the live pipeline except the store and the one
-    variable under test, so a difference between arms can only come from that
-    variable. The audit logger is shared deliberately: the run should still be
-    recorded, and audit writes cannot affect a recovery outcome.
+    Demo runs must never touch the live store: sweeping it would fire every
+    real pending retry, webhook-originated ones included. The audit logger is
+    shared deliberately: the run should still be recorded, and audit writes
+    cannot affect a recovery outcome.
+
+    ``live_llm=False`` gives both engines an empty key, so a large batch makes
+    no model calls. Reasoning is advisory and cannot change an outcome.
     """
+    key = None if live_llm else ""
     return RecoveryPipeline(
         classifier=FailureClassifier(),
         policy_engine=RecoveryPolicyEngine(),
-        recommender=RecoveryRecommender(),
-        reasoner=RecoveryReasoner(),
+        recommender=RecoveryRecommender(nim_api_key=key),
+        reasoner=RecoveryReasoner(nim_api_key=key),
         executor=_make_executor(state_store=state_store),
         escalation_handler=EscalationHandler(),
         audit_logger=_audit_logger,
@@ -162,17 +141,34 @@ def _arm_pipeline(
     )
 
 
-# Worker pipeline: deliberately has NO state store, so a due job actually
-# executes instead of rescheduling itself.
-_worker_pipeline = RecoveryPipeline(
-    classifier=FailureClassifier(),
-    policy_engine=RecoveryPolicyEngine(),
-    recommender=RecoveryRecommender(),
-    reasoner=RecoveryReasoner(),
-    executor=_make_executor(state_store=_state_store),
-    escalation_handler=EscalationHandler(),
-    audit_logger=_audit_logger,
-)
+def _make_worker_pipeline(
+    state_store: RecoveryStateStore, *, live_llm: bool = True
+) -> RecoveryPipeline:
+    """Replays due jobs. Deliberately has NO state store, so a due job actually
+    executes instead of rescheduling itself; its executor still records
+    idempotency in ``state_store``."""
+    return RecoveryPipeline(
+        classifier=FailureClassifier(),
+        policy_engine=RecoveryPolicyEngine(),
+        recommender=RecoveryRecommender(nim_api_key=None if live_llm else ""),
+        reasoner=RecoveryReasoner(nim_api_key=None if live_llm else ""),
+        executor=_make_executor(state_store=state_store),
+        escalation_handler=EscalationHandler(),
+        audit_logger=_audit_logger,
+    )
+
+
+_worker_pipeline = _make_worker_pipeline(_state_store)
+
+
+def _isolated_store() -> RecoveryStateStore:
+    return RecoveryStateStore(database_url="sqlite:///:memory:")
+
+
+def _require_non_production(what: str) -> None:
+    """Demo controls that skip cooldowns or erase the ledger. Never in production."""
+    if settings.environment == "production":
+        raise HTTPException(status_code=403, detail=f"{what} is disabled in production")
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +216,8 @@ def run_scheduled(
     if now is None:
         evaluated_at = datetime.now(timezone.utc)
     else:
+        # Choosing the clock is choosing to skip every cooldown.
+        _require_non_production("The 'now' override")
         try:
             evaluated_at = datetime.fromisoformat(now)
         except ValueError as exc:
@@ -316,13 +314,18 @@ def run_batch(
     Repeatable by design: every call generates new event ids, so runs
     accumulate rather than deduplicating against earlier ones.
     """
-    return _execute_batch(
-        count,
-        seed,
-        run_scheduler,
-        explain,
-        _pipeline if explain else _fast_pipeline,
-    )
+    store = _isolated_store()
+    try:
+        return _execute_batch(
+            count,
+            seed,
+            run_scheduler,
+            explain,
+            _arm_pipeline(store, live_llm=explain),
+            state_store=store,
+        )
+    finally:
+        store.close()
 
 
 # A sentinel that cannot collide with a progress record, so the SSE drain loop
@@ -345,18 +348,21 @@ def run_batch_stream(
     that fills in as the agent works through it.
     """
     frames: queue.Queue[Any] = queue.Queue()
-    pipeline = _pipeline if explain else _fast_pipeline
+    store = _isolated_store()
+    pipeline = _arm_pipeline(store, live_llm=explain)
 
     def _run() -> None:
         try:
             summary = _execute_batch(
-                count, seed, run_scheduler, explain, pipeline, on_event=frames.put
+                count, seed, run_scheduler, explain, pipeline,
+                on_event=frames.put, state_store=store,
             )
             frames.put(("summary", summary))
         except Exception as exc:  # noqa: BLE001
             logger.exception("Streaming batch failed: %s", exc)
             frames.put(("error", {"message": str(exc)}))
         finally:
+            store.close()
             # Always released, so a failed batch closes the stream rather than
             # leaving the client waiting on a connection that will never speak.
             frames.put(_STREAM_DONE)
@@ -477,7 +483,8 @@ def _execute_batch(
     explain: bool,
     pipeline: RecoveryPipeline,
     on_event: Callable[[dict[str, Any]], None] | None = None,
-    state_store: RecoveryStateStore | None = None,
+    *,
+    state_store: RecoveryStateStore,
 ) -> dict[str, Any]:
     """Run one batch through the given pipeline and summarise it.
 
@@ -733,12 +740,12 @@ def _execute_batch(
     if run_scheduler:
         # Far enough ahead that every cooldown in this batch has elapsed.
         horizon = datetime.now(timezone.utc) + timedelta(days=365)
-        # Whichever store this run owns. The A/B supplies an isolated one:
-        # sweeping the shared queue would hand one arm every deferred retry
-        # left by an earlier batch and call it that arm's recovery.
+        # Only the store this run owns, which is always an isolated one:
+        # sweeping the shared queue would fire real pending retries and book
+        # them as this batch's recovery.
         report = run_due_jobs(
-            state_store if state_store is not None else _state_store,
-            _worker_pipeline,
+            state_store,
+            _make_worker_pipeline(state_store, live_llm=explain),
             now=horizon,
         )
         scheduler_summary = report.as_dict()
@@ -858,7 +865,7 @@ def _execute_batch(
     }
 
 
-@router.post("/webhook/razorpay")
+@webhook_router.post("/razorpay")
 async def razorpay_webhook(request: Request) -> dict[str, Any]:
     """Ingest a live ``payment.failed`` notification.
 
@@ -882,7 +889,10 @@ async def razorpay_webhook(request: Request) -> dict[str, Any]:
         return {"accepted": True, "processed": False, "reason": "no action warranted"}
 
     try:
-        result = _pipeline.process(event)
+        # The pipeline blocks (DB, LLM). Off the event loop, so one slow
+        # delivery cannot stall every other request past Razorpay's 5s timeout.
+        # ponytail: still inline; persist-then-worker when deliveries queue up.
+        result = await run_in_threadpool(_pipeline.process, event)
     except Exception as exc:
         logger.error("Webhook pipeline processing failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"Pipeline error: {exc}") from exc
@@ -954,12 +964,14 @@ def provider_status() -> dict[str, Any]:
     Never returns the API key itself — only whether one is present, so the
     UI can say "the agent is on" without having to process an event first.
     """
-    key = settings.nim_api_key or ""
+    key = settings.nim_api_key.get_secret_value()
     return {
         "provider": "nvidia-nim",
         "model": settings.nim_model,
         "base_url": settings.nim_base_url,
         "configured": bool(key.strip()),
+        # Lets the UI hide Reset rather than show a button that 403s.
+        "demo_controls": settings.environment != "production",
     }
 
 
@@ -1059,8 +1071,8 @@ def run_ab(
     # sweep every deferred retry pending from earlier batches and book the
     # money as its own, which produced differences the advisor never caused —
     # including recovery rates above 100%.
-    control_store = RecoveryStateStore(database_url="sqlite:///:memory:")
-    treatment_store = RecoveryStateStore(database_url="sqlite:///:memory:")
+    control_store = _isolated_store()
+    treatment_store = _isolated_store()
     try:
         # The arms are independent: each has its own state store and the
         # only experimental variable remains action choice. Running them in
@@ -1192,6 +1204,7 @@ def reset_state() -> dict[str, Any]:
     idempotency, attempt history, and scheduled jobs is enough to make a
     fresh batch behave like a first run.
     """
+    _require_non_production("Reset")
     try:
         _state_store.clear()
     except Exception as exc:  # noqa: BLE001

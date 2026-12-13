@@ -6,11 +6,11 @@ id, and must not claim more recovered than was ever at stake.
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 def _event(event_id, *, amount=149900, ttype="one_time", mandate=None,

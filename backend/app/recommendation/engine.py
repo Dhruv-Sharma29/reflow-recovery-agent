@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from app.nim_retry import with_retries
+from app.nim_retry import NO_THINKING, finish_reason, with_retries
 from app.recommendation.cache import RecommendationCache
 
 from app.classifier.result import ClassificationResult
@@ -258,7 +258,7 @@ class RecoveryRecommender:
         # precisely the case worth caching, both for speed and because it is
         # what makes both arms reason from identical advice.
         self._cache = cache if cache is not None else _SHARED_CACHE
-        self._api_key = nim_api_key if nim_api_key is not None else settings.nim_api_key
+        self._api_key = nim_api_key if nim_api_key is not None else settings.nim_api_key.get_secret_value()
         self._base_url = nim_base_url if nim_base_url is not None else settings.nim_base_url
         self._model = nim_model if nim_model is not None else settings.nim_model
         self._timeout = timeout
@@ -319,6 +319,7 @@ class RecoveryRecommender:
             "temperature": 0.2,
             "top_p": 0.9,
             "response_format": {"type": "json_object"},
+            **NO_THINKING,
         }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -340,7 +341,16 @@ class RecoveryRecommender:
 
             response = with_retries(_send, label="NIM recommendation")
             latency_ms = int((time.perf_counter() - started) * 1000)
-            result = _parse_response(response.json(), self._model, latency_ms)
+            body = response.json()
+            if finish_reason(body) == "length":
+                return _fallback(
+                    payment_event,
+                    classification,
+                    self._model,
+                    "NIM output truncated (finish_reason=length)",
+                    RecommendationFallbackReason.TRUNCATED,
+                )
+            result = _parse_response(body, self._model, latency_ms)
             self._cache.put(cache_key, result)
             return result
         except httpx.TimeoutException:
