@@ -18,6 +18,7 @@ interface TopBarProps {
   running: boolean;
   onRun: (count: number, runScheduler: boolean, explain: boolean) => void;
   onReset: () => void;
+  canReset?: boolean;
   lastRunSeconds?: number | null;
   lastRunCount?: number | null;
   /**
@@ -48,6 +49,7 @@ export default function TopBar({
   running,
   onRun,
   onReset,
+  canReset = true,
   lastRunSeconds,
   lastRunCount,
   totalRecovered,
@@ -71,7 +73,7 @@ export default function TopBar({
   const live = lastWasFallback === false || (lastWasFallback === null && providerConfigured === true);
 
   return (
-    <header className="topbar">
+    <div className="topbar">
       <span
         className={`ai-pill${live ? " ai-pill--live" : ""}`}
         data-testid="ai-status-pill"
@@ -92,7 +94,7 @@ export default function TopBar({
           role="status"
           aria-live="polite"
         >
-          <span className="ticker__label">Recovered</span>
+          <span className="ticker__label">Recovered all time</span>
           <span className="ticker__value" data-testid="ticker-amount">
             {formatRupeesCompact(totalRecovered)}
           </span>
@@ -109,11 +111,12 @@ export default function TopBar({
           running={running}
           onRun={onRun}
           onReset={onReset}
+          canReset={canReset}
           lastRunSeconds={lastRunSeconds}
           lastRunCount={lastRunCount}
         />
         <ThemeToggle />
       </div>
-    </header>
+    </div>
   );
 }

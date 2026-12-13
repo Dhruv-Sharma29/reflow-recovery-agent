@@ -137,4 +137,10 @@ describe("BatchRunner", () => {
     fireEvent.click(screen.getByTestId("reset-btn"));
     expect(onReset).toHaveBeenCalledTimes(1);
   });
+
+  it("hides Reset where the server disables it", () => {
+    setup({ canReset: false });
+    fireEvent.click(screen.getByTestId("run-options-toggle"));
+    expect(screen.queryByTestId("reset-btn")).not.toBeInTheDocument();
+  });
 });

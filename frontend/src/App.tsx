@@ -354,9 +354,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar active={view} onNavigate={setView} />
-
-      <div className="app-main">
+      <a className="skip-link" href="#main">Skip to content</a>
+      <header className="masthead">
+        <Sidebar active={view} onNavigate={setView} />
         <TopBar
           providerModel={provider?.model ?? sample?.reasoning_model ?? null}
           providerConfigured={provider?.configured ?? null}
@@ -364,6 +364,7 @@ export default function App() {
           running={running}
           onRun={handleRun}
           onReset={handleReset}
+          canReset={provider?.demo_controls ?? true}
           lastRunSeconds={lastRun?.seconds ?? null}
           lastRunCount={lastRun?.count ?? null}
           // Risk is derived from the audit log, so the ticker keeps its value
@@ -375,8 +376,9 @@ export default function App() {
           }
           recoveryRate={summary?.recovery_rate_of_recoverable ?? null}
         />
+      </header>
 
-        <main className="app-content">
+      <main id="main" className="app-content" tabIndex={-1}>
           {view === "overview" && (
             <Overview
               summary={summary}
@@ -413,8 +415,11 @@ export default function App() {
               onRecheckRazorpay={checkRazorpay}
             />
           )}
-        </main>
-      </div>
+      </main>
+      <footer className="app-footer">
+        Built for the Razorpay Buildathon, Track 03: revenue recovery. Test
+        mode only; no real money moves.
+      </footer>
       <Toaster toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

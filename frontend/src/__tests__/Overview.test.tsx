@@ -115,6 +115,32 @@ describe("Overview", () => {
     expect(screen.getByTestId("ai-contribution")).toHaveTextContent(
       "91ms avg",
     );
+    // Zero overrides is the claim the hero stamps.
+    expect(screen.getByTestId("policy-stamp")).toHaveTextContent("Within policy");
+  });
+
+  it("stamps a breach when the model overrode policy", () => {
+    render(
+      <Overview
+        summary={{
+          ...SUMMARY,
+          reasoning: {
+            mode: "model",
+            consultations: 1,
+            model_generated: 1,
+            fallback: 0,
+            from_cache: 0,
+            customer_messages: 0,
+            overrode_policy: 1,
+            model: "m",
+          },
+        }}
+        risk={null}
+        error={null}
+        running={false}
+      />,
+    );
+    expect(screen.getByTestId("policy-stamp")).toHaveTextContent("Policy breached");
   });
 
   it("renders each funnel stage with its count", () => {

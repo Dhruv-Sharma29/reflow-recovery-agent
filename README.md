@@ -2,13 +2,13 @@
 
 **A bounded revenue-recovery agent for failed payments and overdue receivables.**
 
-![python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
+![python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-852%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-651-1c8a5e)
-![frontend](https://img.shields.io/badge/frontend-201-1c8a5e)
+![tests](https://img.shields.io/badge/tests-879%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-676-1c8a5e)
+![frontend](https://img.shields.io/badge/frontend-203-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
 Reflow detects revenue at risk, decides what to do about it, and — crucially —
@@ -59,9 +59,9 @@ header matching `API_SECRET_KEY`, with access refused if the setting is empty. O
 | `POST` | `/api/dashboard/run-batch` | Process N fresh synthetic failures and report measured recovery |
 | `GET` | `/api/dashboard/run-batch/stream` | The same batch as server-sent events, one frame per case |
 | `POST` | `/api/dashboard/golden-path` | Run a fixed below-cap insufficient-funds event |
-| `POST` | `/api/dashboard/run-scheduled` | Execute deferred retries whose cooldown has elapsed (`?now=` to skip the wait) |
+| `POST` | `/api/dashboard/run-scheduled` | Execute deferred retries whose cooldown has elapsed (`?now=` skips the wait outside production only) |
 | `GET` | `/api/dashboard/scheduled` | List scheduled retry jobs |
-| `POST` | `/api/dashboard/reset` | Clear recovery state for a clean demo. Never clears audit history |
+| `POST` | `/api/dashboard/reset` | Clear recovery state for a clean demo. Never clears audit history. 403 in production |
 
 ### Evidence
 
@@ -80,7 +80,7 @@ header matching `API_SECRET_KEY`, with access refused if the setting is empty. O
 | --- | --- | --- |
 | `GET` | `/api/dashboard/provider` | NIM provider/model status, without exposing the key |
 | `GET` | `/api/dashboard/razorpay-check` | Whether a real recovery call would reach Razorpay right now |
-| `POST` | `/api/dashboard/webhook/razorpay` | Ingest a live `payment.failed` notification (HMAC-verified) |
+| `POST` | `/webhooks/razorpay` | Ingest a live `payment.failed` notification. Authenticated by HMAC signature, not `X-API-Key` |
 
 Amounts are in the smallest currency unit — paise for INR. A minimal request:
 
@@ -188,8 +188,8 @@ API, and valid-but-still-simulated.
 
 For webhooks, set `RAZORPAY_WEBHOOK_SECRET` (a different value from
 `RAZORPAY_KEY_SECRET`) and point the dashboard at
-`POST /api/dashboard/webhook/razorpay`. Left empty, the endpoint refuses every
-request rather than trusting unsigned input.
+`POST /webhooks/razorpay`. Left empty, the endpoint refuses every request
+rather than trusting unsigned input, and a production deployment refuses to start.
 
 ## Tests
 
@@ -199,13 +199,13 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**852 tests**, last verified locally on 2026-09-05:
+**879 unit tests**, last run locally on 2026-12-13:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **651 passed**, 2 deselected |
-| Frontend (vitest) | **201 passed** |
-| End-to-end (Playwright) | **14** — 13 pass standalone, all 14 with a backend running |
+| Backend (pytest) | **676 passed**, 2 deselected |
+| Frontend (vitest) | **203 passed** |
+| End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |
 
 One end-to-end test needs a live backend to render the data it measures, and
@@ -266,28 +266,33 @@ to `frontend`; `frontend/vercel.json` supplies the rest. Add `VITE_API_BASE`
 (no trailing slash) and `VITE_API_KEY` **before** building — Vite inlines them
 at build time, so changing them later does nothing without a redeploy.
 
-**API → a host with a persistent disk**, *not* Vercel serverless. The audit log
-and idempotency ledger are SQLite files. Serverless filesystems are ephemeral
-and unshared between concurrent invocations, so the append-only trail would be
-lost on every cold start and the same payment could be retried twice — the two
-guarantees this system is built on.
+**API → a long-lived container**, *not* Vercel serverless. The audit log and
+idempotency ledger are SQLite files, so durable state needs a mounted disk.
 
-`backend/Dockerfile` and `backend/render.yaml` deploy to Render's free tier with
-a 1 GB disk at `/data`:
+`backend/Dockerfile` and `backend/render.yaml` deploy to Render's **free** plan.
+Free services cannot attach a disk and have an ephemeral filesystem
+([Render docs](https://render.com/docs/free)), so state is wiped on every
+restart and redeploy. That is fine for the mock-executor demo and not for real
+money; the blueprint's header explains the paid-disk and Postgres options.
 
 1. New → Blueprint → point at `backend/render.yaml`
-2. Set `NIM_API_KEY` and `API_SECRET_KEY`
+2. Set `API_SECRET_KEY`, `RAZORPAY_WEBHOOK_SECRET` (the API will not start in
+   production without both) and optionally `NIM_API_KEY`
 3. Set `CORS_ALLOW_ORIGINS` to your Vercel URL
 
-Each Vercel preview deployment is a **separate origin** and will fail CORS
-unless added. Render's free tier also cold-starts in ~20s after idling, which
-exceeds the frontend's default request timeout — warm it before demoing.
+`ENVIRONMENT=production` is set by the blueprint (and is also the default), so
+Reset and the scheduler clock override are disabled there. Each Vercel preview
+deployment is a **separate origin** and will fail CORS unless added. Render
+spins a free service down after 15 minutes idle and documents roughly a minute
+to wake, which exceeds the frontend's request timeout, so warm it before demoing.
 
 | Where | Variable | Purpose |
 | --- | --- | --- |
 | Vercel | `VITE_API_BASE` | Deployed API origin, no trailing slash |
 | Vercel | `VITE_API_KEY` | Must match `API_SECRET_KEY`; public, not a secret |
-| API | `DATABASE_URL` | `sqlite:////data/recovery.db` on the mounted disk |
+| API | `DATABASE_URL` | `sqlite:////tmp/recovery.db` (ephemeral) on free; a mounted disk path on paid |
+| API | `ENVIRONMENT` | `production` (default), `development` or `test` |
+| API | `RAZORPAY_WEBHOOK_SECRET` | Required in production |
 | API | `CORS_ALLOW_ORIGINS` | Comma-separated allowlist |
 | API | `API_SECRET_KEY` | Protects every dashboard route |
 | API | `NIM_API_KEY` | Optional |

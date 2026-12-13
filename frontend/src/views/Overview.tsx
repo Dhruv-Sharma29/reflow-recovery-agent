@@ -18,6 +18,7 @@ import RecoveryFunnel from "../components/RecoveryFunnel";
 import Restraint from "../components/Restraint";
 import TimeToRecovery from "../components/TimeToRecovery";
 import RevenueAtRisk from "../components/RevenueAtRisk";
+import { formatRupeesWhole } from "../utils/format";
 import type {
   BatchCaseFrame,
   BatchSummary,
@@ -44,26 +45,65 @@ export default function Overview({
   onNotify,
 }: OverviewProps) {
   const [demoOpen, setDemoOpen] = useState(false);
+  // The one claim worth stamping: the model never overrode policy.
+  const overrides = summary?.reasoning?.overrode_policy ?? null;
 
   return (
     <div className="view" data-testid="view-overview">
-      <header className="view__header view__header--split">
+      <header className="statement">
         <div>
-          <h1>Overview</h1>
-        <p>
-          {summary
-            ? `Most recent batch · ${summary.transactions_processed} signals processed`
-            : "Run a batch to measure how much revenue the agent recovers."}
-          </p>
+          {summary ? (
+            <>
+              <p className="statement__lead">
+                Latest batch of {summary.transactions_processed} failed payments
+              </p>
+              <h1 className="statement__figure">
+                {formatRupeesWhole(summary.total_recovered_amount)}{" "}
+                <span className="statement__figure-word">recovered</span>
+              </h1>
+              <p className="statement__sub">
+                out of <strong>{formatRupeesWhole(summary.total_attempted_amount)}</strong>{" "}
+                that failed. Policy allowed chasing{" "}
+                <strong>{formatRupeesWhole(summary.total_recoverable_amount)}</strong>;
+                the rest was held back or sent to a person.
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 className="statement__figure">Overview</h1>
+              <p className="statement__sub">
+                Run a batch to measure how much revenue the agent recovers.
+              </p>
+            </>
+          )}
         </div>
-        <button
-          type="button"
-          className="btn btn--ghost"
-          onClick={() => setDemoOpen(true)}
-          data-testid="open-guided-demo"
-        >
-          Run guided demo
-        </button>
+        <div className="statement__actions">
+          {overrides !== null && (
+            <span
+              key={summary?.transactions_processed}
+              className={`status-badge stamp-in status-badge--${
+                overrides === 0 ? "recovered" : "escalated"
+              }`}
+              data-testid="policy-stamp"
+              title="Times the model's verdict differed from policy in this batch"
+            >
+              {overrides === 0 ? "Within policy" : "Policy breached"}
+              <span className="sr-only">
+                {overrides === 0
+                  ? ": the model overrode no policy decision in this batch"
+                  : `: the model overrode ${overrides} policy decision${overrides === 1 ? "" : "s"}`}
+              </span>
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => setDemoOpen(true)}
+            data-testid="open-guided-demo"
+          >
+            Run guided demo
+          </button>
+        </div>
       </header>
 
       <GuidedDemo
@@ -87,13 +127,13 @@ export default function Overview({
 
       {summary?.recommendation && (
         <div className="banner banner--note" data-testid="overview-ai-summary">
-          AI advisor: <span className="data-mono">{summary.recommendation.model}</span>
-          {summary.recommendation.average_latency_ms
-            ? ` · ${Math.round(summary.recommendation.average_latency_ms)}ms average latency`
-            : " · latency unavailable"}
+          AI advisor <span className="mono">{summary.recommendation.model}</span>
           {summary.recommendation.mode === "skipped"
-            ? " · live recommendations skipped"
-            : " · live recommendations enabled"}
+            ? " was skipped for this batch"
+            : " gave live recommendations"}
+          {summary.recommendation.average_latency_ms
+            ? `, averaging ${Math.round(summary.recommendation.average_latency_ms)}ms.`
+            : "; latency was not measured."}
         </div>
       )}
 

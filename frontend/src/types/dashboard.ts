@@ -162,6 +162,8 @@ export interface ProviderStatus {
   model: string;
   base_url: string;
   configured: boolean;
+  /** False in production: Reset and the scheduler clock are disabled. */
+  demo_controls?: boolean;
 }
 
 /** How a batch produced its explanations. */

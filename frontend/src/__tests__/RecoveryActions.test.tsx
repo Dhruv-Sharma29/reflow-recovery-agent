@@ -90,8 +90,8 @@ describe("RecoveryActions", () => {
     expect(screen.getByTestId("ra-execution-failed")).toHaveTextContent("1");
   });
 
-  it("has the section title 'Recovery Actions'", () => {
+  it("has the section title 'Recovery actions'", () => {
     render(<RecoveryActions actions={make()} />);
-    expect(card().getByText("Recovery Actions")).toBeInTheDocument();
+    expect(card().getByText("Recovery actions")).toBeInTheDocument();
   });
 });

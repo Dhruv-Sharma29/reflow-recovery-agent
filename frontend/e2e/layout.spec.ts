@@ -66,48 +66,48 @@ test.describe("layout", () => {
     }
   });
 
-  test("the ticker is not stranded beside the status pill", async ({ page }) => {
+  test("status reads left, actions sit flush right", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
     await page.waitForTimeout(800);
 
-    const gaps = await page.evaluate(() => {
+    const m = await page.evaluate(() => {
       const pill = document.querySelector(".ai-pill");
       const ticker = document.querySelector(".ticker");
       const controls = document.querySelector(".topbar__controls");
-      if (!pill || !ticker || !controls) return null;
+      const bar = document.querySelector(".masthead");
+      if (!pill || !ticker || !controls || !bar) return null;
+      const pad = parseFloat(getComputedStyle(bar).paddingRight);
       return {
-        before: ticker.getBoundingClientRect().left - pill.getBoundingClientRect().right,
-        after: controls.getBoundingClientRect().left - ticker.getBoundingClientRect().right,
+        statusGap: ticker.getBoundingClientRect().left - pill.getBoundingClientRect().right,
+        rightSlack:
+          bar.getBoundingClientRect().right - pad - controls.getBoundingClientRect().right,
       };
     });
 
-    // Only meaningful once a recovered figure exists to render.
-    test.skip(gaps === null, "ticker needs a backend to render");
-    // An `auto` margin previously left ~32px on one side and ~320px on the
-    // other. Neither gap should dwarf the other.
-    const ratio = Math.max(gaps!.before, gaps!.after) / Math.max(1, Math.min(gaps!.before, gaps!.after));
-    expect(ratio, `gaps ${JSON.stringify(gaps)}`).toBeLessThan(3);
+    test.skip(m === null, "ticker needs a backend to render");
+    // The two status items read as one group, not stranded apart.
+    expect(m!.statusGap).toBeLessThan(48);
+    // Actions end exactly at the masthead's padding edge.
+    expect(Math.abs(m!.rightSlack)).toBeLessThanOrEqual(1);
   });
 
-  test("a header action sits on the heading's baseline", async ({ page }) => {
+  test("the hero's actions stay inside the statement", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
     await page.waitForTimeout(600);
 
     const m = await page.evaluate(() => {
-      const h1 = document.querySelector(".view__header h1");
+      const box = document.querySelector(".statement");
       const btn = document.querySelector('[data-testid="open-guided-demo"]');
-      if (!h1 || !btn) return null;
-      const a = h1.getBoundingClientRect();
+      if (!box || !btn) return null;
+      const a = box.getBoundingClientRect();
       const b = btn.getBoundingClientRect();
-      return { h1Mid: a.top + a.height / 2, btnMid: b.top + b.height / 2 };
+      return { inside: b.right <= a.right + 1 && b.bottom <= a.bottom + 1 };
     });
 
     expect(m).not.toBeNull();
-    // Baseline alignment leaves the boxes slightly offset by design; a large
-    // gap means it reverted to aligning against the whole heading block.
-    expect(Math.abs(m!.btnMid - m!.h1Mid)).toBeLessThan(8);
+    expect(m!.inside).toBe(true);
   });
 
   test("KPI tiles form one even row", async ({ page }) => {

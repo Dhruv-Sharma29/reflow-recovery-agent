@@ -6,11 +6,10 @@ import { describe, expect, it, vi } from "vitest";
 import Sidebar from "../layout/Sidebar";
 
 describe("Sidebar", () => {
-  it("shows the product brand and buildathon track", () => {
+  it("shows the product brand", () => {
     render(<Sidebar active="overview" onNavigate={() => {}} />);
     expect(screen.getByText("Reflow")).toBeInTheDocument();
-    expect(screen.getByText("AI Revenue Recovery")).toBeInTheDocument();
-    expect(screen.getByText(/Track 03/)).toBeInTheDocument();
+    expect(screen.getByText("Failed-payment recovery")).toBeInTheDocument();
   });
 
   it("marks the active view for assistive tech", () => {

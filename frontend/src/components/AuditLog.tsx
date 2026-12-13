@@ -46,7 +46,7 @@ export default function AuditLog({
       <div className="card">
         <div className="audit-log__header">
           <div className="audit-log__title-row">
-            <h2 className="card-title">Audit Trail</h2>
+            <h2 className="card-title">Audit trail</h2>
             <button
               className="btn btn--ghost"
               onClick={onRefresh}
