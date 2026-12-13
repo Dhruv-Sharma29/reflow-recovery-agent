@@ -298,7 +298,7 @@ class AuditLogger:
             "FROM audit_log ORDER BY rowid"
         )
         try:
-            rows = self._connection.execute(sql).fetchall()
+            rows = self._read(sql)
         except sqlite3.Error as exc:  # noqa: BLE001
             logger.warning("Audit chain verification failed: %s", exc)
             return {
@@ -378,7 +378,7 @@ class AuditLogger:
         ORDER BY attempts DESC
         """
         try:
-            rows = self._connection.execute(sql, (min_observations,)).fetchall()
+            rows = self._read(sql, (min_observations,))
         except sqlite3.Error as exc:  # noqa: BLE001
             # Statistics are an optimisation. Losing them must never stop a
             # payment being recovered.
@@ -424,9 +424,8 @@ class AuditLogger:
             sql += " LIMIT -1 OFFSET ?"
             params.append(int(offset))
 
-        cursor = self._connection.execute(sql, params)
         records: list[AuditRecord] = []
-        for (payload,) in cursor.fetchall():
+        for (payload,) in self._read(sql, params):
             data = json.loads(payload)
             records.append(AuditRecord.model_validate(data))
         return records
@@ -438,8 +437,8 @@ class AuditLogger:
         if outcome is not None:
             sql += " WHERE json_extract(payload, '$.final_outcome') = ?"
             params.append(outcome)
-        row = self._connection.execute(sql, params).fetchone()
-        return int(row[0]) if row else 0
+        rows = self._read(sql, params)
+        return int(rows[0][0]) if rows else 0
 
     def get_approved_payment_history(
         self, customer_id: str, *, limit: int = 5
@@ -507,15 +506,20 @@ class AuditLogger:
         # Write header
         writer.writerow(["rowid", "audit_id", "recorded_at", "event_id", "payment_id", "previous_hash", "record_hash", "final_outcome"])
 
-        cursor = self._connection.execute(
+        for row in self._read(
             "SELECT rowid, audit_id, recorded_at, event_id, payment_id, previous_hash, record_hash, json_extract(payload, '$.final_outcome') "
             "FROM audit_log ORDER BY rowid ASC"
-        )
-
-        for row in cursor.fetchall():
+        ):
             writer.writerow(row)
 
         return output.getvalue()
+
+    def _read(self, sql: str, params: Any = ()) -> list[Any]:
+        # One connection is shared by every request thread, so reads take the
+        # write lock too: two cursors at once on one sqlite3 connection return
+        # each other's rows (seen as a 500 when the dashboard polls in parallel).
+        with self._lock:
+            return self._connection.execute(sql, params).fetchall()
 
     def close(self) -> None:
         self._connection.close()
