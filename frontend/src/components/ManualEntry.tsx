@@ -107,7 +107,8 @@ export default function ManualEntry({ disabled, onSubmit }: ManualEntryProps) {
               customer_id: rzpCustomer || null,
               token_id: rzpToken || null,
               email: rzpEmail || null,
-              contact: rzpContact || null,
+              // The API takes E.164 digits; spaces and dashes are only formatting.
+              contact: rzpContact.replace(/[\s-]/g, "") || null,
             }
           : undefined,
       timestamp: new Date().toISOString(),
@@ -302,6 +303,7 @@ export default function ManualEntry({ disabled, onSubmit }: ManualEntryProps) {
                 <label htmlFor="me-rzp-contact">Contact</label>
                 <input
                   id="me-rzp-contact"
+                  type="tel"
                   value={rzpContact}
                   disabled={disabled}
                   placeholder="+919999999999"

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.bodylimit import BodySizeLimit
 from app.config import settings
 from app.dashboard import router as dashboard_router, webhook_router
 
@@ -52,6 +53,8 @@ app.state.settings = settings
 # CORS: restrict to the configured frontend origins. A wildcard is not used
 # because "*" is invalid alongside allow_credentials=True (browsers reject it),
 # and it would expose the API to any origin.
+# Added before CORS so CORS wraps it and a 413 still reaches the browser.
+app.add_middleware(BodySizeLimit)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,

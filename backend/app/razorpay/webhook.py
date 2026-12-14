@@ -170,9 +170,10 @@ def _build_event(entity, notes, payment_id, error, timestamp) -> FailedTransacti
         currency="INR",
         payment_method=_method(entity.get("method")),
         error_code=str(error),
+        # Truncated, not refused: a long gateway message is still a real failure.
         error_description=str(
             entity.get("error_description") or "Reported by Razorpay webhook"
-        ),
+        )[:1024],
         # Self-reported and never trusted: the classifier decides the category
         # from the error code independently.
         failure_category=FailureCategory.UNKNOWN,

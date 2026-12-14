@@ -124,6 +124,7 @@ escalated for manual handling and never retried automatically.
 | A customer is contacted once per real execution | Outreach only on `success`, which happens at most once per key |
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
+| Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash |
 | Audit writes cannot be reversed | The audit module performs `INSERT` only — it has no update or delete path |
 | A missing integration is not a decline | Executor returns `not_attempted`, distinct from `failed` |

@@ -6,9 +6,9 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-921%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-718-1c8a5e)
-![frontend](https://img.shields.io/badge/frontend-203-1c8a5e)
+![tests](https://img.shields.io/badge/tests-947%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-743-1c8a5e)
+![frontend](https://img.shields.io/badge/frontend-204-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
 Reflow detects revenue at risk, decides what to do about it, and — crucially —
@@ -207,12 +207,12 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**921 unit tests**, last run locally on 2026-12-14:
+**947 unit tests**, last run locally on 2026-12-14:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **718 passed**, 2 deselected |
-| Frontend (vitest) | **203 passed** |
+| Backend (pytest) | **743 passed**, 2 deselected |
+| Frontend (vitest) | **204 passed** |
 | End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |
 

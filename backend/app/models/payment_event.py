@@ -7,9 +7,25 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+# Bounds on everything a caller can send. The webhook and /process accept
+# these fields from outside, and error_description reaches the model prompt.
+Identifier = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+ErrorCode = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+ErrorText = Annotated[str, StringConstraints(max_length=1024)]
+# A plain shape check, not deliverability: Razorpay validates the address.
+Email = Annotated[
+    str, StringConstraints(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+]
+# E.164 digits, with the leading + optional because Razorpay accepts both.
+Phone = Annotated[str, StringConstraints(pattern=r"^\+?[1-9][0-9]{7,14}$")]
+
+# ₹1,000 crore in paise. Far above any automatic cap (those escalate), but an
+# absurd value is refused before it reaches SQLite's 64-bit integers.
+MAX_AMOUNT_PAISE = 10**12
 
 
 class FailureCategory(str, Enum):
@@ -57,21 +73,23 @@ class RazorpayContext(BaseModel):
     customer must be asked to pay again", rather than guessing.
     """
 
-    customer_id: Optional[str] = Field(
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: Optional[Identifier] = Field(
         default=None,
         description="Razorpay customer handle (cust_...), not the merchant's own id.",
     )
-    token_id: Optional[str] = Field(
+    token_id: Optional[Identifier] = Field(
         default=None,
         description=(
             "Saved card/mandate token from a prior authorised payment. Without "
             "one there is no lawful way to charge the customer unattended."
         ),
     )
-    email: Optional[str] = Field(
+    email: Optional[Email] = Field(
         default=None, description="Where a payment link may be sent."
     )
-    contact: Optional[str] = Field(
+    contact: Optional[Phone] = Field(
         default=None, description="Phone number a payment link may be sent to."
     )
 
@@ -83,17 +101,23 @@ class FailedTransactionEvent(BaseModel):
     recovery-agent-implementation-plan.
     """
 
-    event_id: str = Field(..., description="Unique event identifier, e.g. evt_001")
-    razorpay_payment_id: str = Field(
+    # An unknown field is a client bug or a probe; either way, say so.
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: Identifier = Field(..., description="Unique event identifier, e.g. evt_001")
+    razorpay_payment_id: Identifier = Field(
         ..., description="Razorpay payment ID, e.g. pay_test_xxx"
     )
-    merchant_id: str = Field(..., description="Merchant identifier")
-    customer_id: str = Field(..., description="Customer identifier")
+    merchant_id: Identifier = Field(..., description="Merchant identifier")
+    customer_id: Identifier = Field(..., description="Customer identifier")
     type: TransactionType = Field(
         ..., description="subscription or one_time"
     )
     amount: int = Field(
-        ..., ge=100, description="Amount in smallest currency unit (paise)"
+        ...,
+        ge=100,
+        le=MAX_AMOUNT_PAISE,
+        description="Amount in smallest currency unit (paise)",
     )
     # INR only: every amount cap in policy and the executor is in paise, so a
     # USD 4,999.00 event would otherwise pass under the Rs 5,000 cap.
@@ -101,17 +125,17 @@ class FailedTransactionEvent(BaseModel):
     payment_method: PaymentMethod = Field(
         ..., description="upi, card, or netbanking"
     )
-    error_code: str = Field(
+    error_code: ErrorCode = Field(
         ..., description="Razorpay-style error code"
     )
-    error_description: str = Field(
+    error_description: ErrorText = Field(
         ..., description="Human-readable failure description"
     )
     failure_category: FailureCategory = Field(
         ..., description="Classified root-cause category"
     )
     attempt_number: int = Field(
-        ..., ge=1, description="Which attempt this is (1-indexed)"
+        ..., ge=1, le=100, description="Which attempt this is (1-indexed)"
     )
     mandate_status: Optional[MandateStatus] = Field(
         default=None,
