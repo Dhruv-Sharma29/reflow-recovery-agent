@@ -27,6 +27,13 @@ class PolicyAction(str, Enum):
     NO_ACTION = "no_action"
 
 
+
+# Actions that move money without the customer present (a saved-mandate
+# charge). Every other executable action asks the customer to act.
+CHARGE_ACTIONS: frozenset[PolicyAction] = frozenset(
+    {PolicyAction.SCHEDULED_RETRY, PolicyAction.IMMEDIATE_RETRY}
+)
+
 class EscalationReason(str, Enum):
     """Why a transaction was escalated instead of auto-recovered."""
 

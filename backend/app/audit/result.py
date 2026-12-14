@@ -205,6 +205,13 @@ class AuditRecord(BaseModel):
             "rather than the model"
         ),
     )
+    outreach_delivered: bool | None = Field(
+        default=None,
+        description="Whether the customer was contacted; None when nobody was",
+    )
+    outreach_reference: str | None = Field(
+        default=None, description="Simulated send id of the customer contact"
+    )
 
 
 class AuditWriteResult(BaseModel):

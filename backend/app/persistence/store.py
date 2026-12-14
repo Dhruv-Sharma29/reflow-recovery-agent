@@ -87,6 +87,13 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
 )
 """
 
+_CREATE_DELIVERIES_SQL = """
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL
+)
+"""
+
 _CREATE_SCHEDULED_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_scheduled_due "
     "ON scheduled_jobs (status, next_eligible_at)"
@@ -124,6 +131,7 @@ class RecoveryStateStore:
         self._connection.execute(_CREATE_ATTEMPTS_INDEX_SQL)
         self._connection.execute(_CREATE_SCHEDULED_JOBS_SQL)
         self._connection.execute(_CREATE_SCHEDULED_INDEX_SQL)
+        self._connection.execute(_CREATE_DELIVERIES_SQL)
         self._connection.commit()
 
     @property
@@ -195,6 +203,99 @@ class RecoveryStateStore:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def reserve_execution(
+        self,
+        *,
+        idempotency_key: str,
+        payment_id: str,
+        event_id: str,
+        action: str,
+        max_executions: int,
+        min_gap_seconds: int,
+        now: datetime | None = None,
+    ) -> str:
+        """Claim the right to execute, before any money moves.
+
+        One locked transaction checks the per-payment cap and cooldown and
+        inserts an ``in_progress`` row under the idempotency key's PRIMARY
+        KEY, so two callers can never both get ``"reserved"`` for the same
+        key, and a payment can never pass ``max_executions`` reservations.
+
+        Returns ``"reserved"``, ``"duplicate"`` (key already claimed),
+        ``"cap"`` or ``"cooldown"``. Raises on a store failure: the caller
+        must treat that as "do not execute".
+        """
+        now = now or datetime.now(timezone.utc)
+        with self._lock:
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+                if self._connection.execute(
+                    "SELECT 1 FROM execution_ledger WHERE idempotency_key = ?",
+                    (idempotency_key,),
+                ).fetchone():
+                    self._connection.rollback()
+                    return "duplicate"
+                count, last = self._connection.execute(
+                    "SELECT COUNT(*), MAX(recorded_at) FROM execution_ledger "
+                    "WHERE payment_id = ?",
+                    (payment_id,),
+                ).fetchone()
+                if count >= max_executions:
+                    self._connection.rollback()
+                    return "cap"
+                if (
+                    last is not None
+                    and min_gap_seconds > 0
+                    and (now - datetime.fromisoformat(last)).total_seconds()
+                    < min_gap_seconds
+                ):
+                    self._connection.rollback()
+                    return "cooldown"
+                self._connection.execute(
+                    "INSERT INTO execution_ledger "
+                    "(idempotency_key, payment_id, event_id, action, status, "
+                    "execution_id, executed, recorded_at) "
+                    "VALUES (?, ?, ?, ?, 'in_progress', NULL, 0, ?)",
+                    (idempotency_key, payment_id, event_id, action, now.isoformat()),
+                )
+                self._connection.commit()
+                return "reserved"
+            except sqlite3.IntegrityError:
+                # Another process claimed the key between the check and insert.
+                self._connection.rollback()
+                return "duplicate"
+            except Exception:
+                try:
+                    self._connection.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+
+    def finish_execution(
+        self,
+        *,
+        idempotency_key: str,
+        status: str,
+        execution_id: str | None,
+        executed: bool,
+    ) -> None:
+        """Record the outcome on a reserved row. Best effort: the reservation
+        already blocks a second execution, whatever happens here."""
+        with self._lock:
+            try:
+                self._connection.execute(
+                    "UPDATE execution_ledger SET status = ?, execution_id = ?, "
+                    "executed = ? WHERE idempotency_key = ?",
+                    (status, execution_id, 1 if executed else 0, idempotency_key),
+                )
+                self._connection.commit()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Ledger finish failed: %s", exc)
+                try:
+                    self._connection.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+
     # --- Attempt history -------------------------------------------------
 
     def record_attempt(
@@ -222,22 +323,55 @@ class RecoveryStateStore:
                 except Exception:  # noqa: BLE001
                     pass
 
-    def count_attempts(self, payment_id: str) -> int:
-        """Number of recorded attempts for a payment (server-side truth)."""
+    def count_attempts(self, payment_id: str, exclude_event_id: str | None = None) -> int:
+        """Number of executions claimed for a payment (server-side truth).
+
+        Counts ledger rows, so an execution still in flight already counts.
+        ``exclude_event_id`` leaves out an event's own rows: replaying an
+        event is a duplicate of its attempt, not a further attempt.
+        """
         with self._lock:
             row = self._connection.execute(
-                "SELECT COUNT(*) FROM recovery_attempts WHERE payment_id = ?",
-                (payment_id,),
+                "SELECT COUNT(*) FROM execution_ledger "
+                "WHERE payment_id = ? AND event_id IS NOT ?",
+                (payment_id, exclude_event_id),
             ).fetchone()
         return int(row[0]) if row else 0
 
-    def next_attempt_number(self, payment_id: str) -> int:
+    def next_attempt_number(
+        self, payment_id: str, exclude_event_id: str | None = None
+    ) -> int:
         """The attempt number a new attempt for this payment would take.
 
         Derived from history: one more than the count already recorded. This
         is the server-authoritative alternative to a client-supplied count.
         """
-        return self.count_attempts(payment_id) + 1
+        return self.count_attempts(payment_id, exclude_event_id) + 1
+
+    # --- Webhook deliveries ----------------------------------------------
+
+    def claim_delivery(self, delivery_id: str) -> bool:
+        """True the first time a webhook delivery id is seen, False after."""
+        with self._lock:
+            try:
+                self._connection.execute(
+                    "INSERT INTO webhook_deliveries (delivery_id, received_at) "
+                    "VALUES (?, ?)",
+                    (delivery_id, _now_iso()),
+                )
+                self._connection.commit()
+                return True
+            except sqlite3.IntegrityError:
+                self._connection.rollback()
+                return False
+
+    def release_delivery(self, delivery_id: str) -> None:
+        """Forget a delivery that failed, so the gateway's retry is processed."""
+        with self._lock:
+            self._connection.execute(
+                "DELETE FROM webhook_deliveries WHERE delivery_id = ?", (delivery_id,)
+            )
+            self._connection.commit()
 
     # --- Scheduled jobs (deferred retries) ------------------------------
 
@@ -349,6 +483,7 @@ class RecoveryStateStore:
             self._connection.execute("DELETE FROM execution_ledger")
             self._connection.execute("DELETE FROM recovery_attempts")
             self._connection.execute("DELETE FROM scheduled_jobs")
+            self._connection.execute("DELETE FROM webhook_deliveries")
             self._connection.commit()
 
     def close(self) -> None:

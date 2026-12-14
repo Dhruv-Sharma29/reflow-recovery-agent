@@ -21,6 +21,7 @@ from __future__ import annotations
 import abc
 import hashlib
 import logging
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ from datetime import datetime, timezone
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
 from app.persistence.store import RecoveryStateStore
+from app.policy.engine import MAX_AUTOMATED_EXECUTIONS
 from app.policy.result import PolicyAction, PolicyDecision
 
 logger = logging.getLogger(__name__)
@@ -85,20 +87,17 @@ def compute_idempotency_key(
 ) -> str:
     """Derive a deterministic idempotency key from the payment context.
 
-    The key is a SHA-256 hex digest of:
-    - event_id
-    - razorpay_payment_id
-    - action
-    - attempt_number
-
-    This ensures the same payment + action + attempt is never executed
-    twice, while different payments or attempts produce different keys.
+    The key is a SHA-256 hex digest of event_id, razorpay_payment_id and
+    action. It deliberately leaves out ``attempt_number``: that field is
+    client input, and including it let a replay mint a fresh key by changing
+    one number. A different event_id is a different event, so it gets its own
+    key, but it still counts against the per-payment cap the ledger enforces
+    in ``RecoveryStateStore.reserve_execution``.
     """
     raw = (
         f"{payment_event.event_id}"
         f"|{payment_event.razorpay_payment_id}"
         f"|{policy_decision.action.value}"
-        f"|{payment_event.attempt_number}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -121,10 +120,18 @@ class RecoveryExecutor(abc.ABC):
     def __init__(self, state_store: RecoveryStateStore | None = None) -> None:
         # Fast in-memory idempotency cache for the current process.
         self._executed_keys: dict[str, ExecutionResult] = {}
+        # Keys claimed by this process, checked and set under one lock so two
+        # threads can never both pass the idempotency guard.
+        self._claimed_keys: set[str] = set()
+        self._claim_lock = threading.Lock()
         # Optional durable store: persists idempotency + attempt history so a
         # retry is never re-executed even across a restart. When None the
         # executor behaves exactly as before (in-memory only).
         self._state_store = state_store
+
+    @property
+    def state_store(self) -> RecoveryStateStore | None:
+        return self._state_store
 
     def execute(
         self,
@@ -229,43 +236,78 @@ class RecoveryExecutor(abc.ABC):
                 timestamp=now,
             )
 
-        # --- Guard: idempotency (in-memory, this process) ---
-        if idem_key in self._executed_keys:
-            prior = self._executed_keys[idem_key]
+        def refused(status: ExecutionStatus, reason: str, *, error: str | None = None,
+                    execution_id: str | None = None) -> ExecutionResult:
             return ExecutionResult(
-                status=ExecutionStatus.DUPLICATE,
+                status=status,
                 action_attempted=action_str,
                 payment_id=payment_id,
                 event_id=event_id,
                 executed=False,
-                execution_id=prior.execution_id,
+                execution_id=execution_id,
                 idempotency_key=idem_key,
-                error=None,
-                reason=(
-                    f"Duplicate execution prevented; action was already "
-                    f"executed with execution_id={prior.execution_id}"
-                ),
+                error=error,
+                reason=reason,
                 timestamp=now,
             )
 
-        # --- Guard: idempotency (durable, survives restarts) ---
+        # --- Guard: idempotency (in-memory, this process) ---
+        with self._claim_lock:
+            already_claimed = idem_key in self._claimed_keys
+            if not already_claimed:
+                self._claimed_keys.add(idem_key)
+        if already_claimed:
+            prior = self._executed_keys.get(idem_key)
+            prior_id = prior.execution_id if prior is not None else None
+            return refused(
+                ExecutionStatus.DUPLICATE,
+                "Duplicate execution prevented; action was already "
+                f"executed with execution_id={prior_id}"
+                if prior is not None
+                else "Duplicate execution prevented; the same action is in progress",
+                execution_id=prior_id,
+            )
+
+        # --- Guard: durable reservation (cap, cooldown, idempotency) ---
+        # Claimed in the ledger BEFORE executing, so neither a second thread,
+        # a second process nor a restart can run the same key twice, and no
+        # payment can pass the cap however its events are labelled.
         if self._state_store is not None:
-            prior_row = self._state_store.get_execution(idem_key)
-            if prior_row is not None:
-                return ExecutionResult(
-                    status=ExecutionStatus.DUPLICATE,
-                    action_attempted=action_str,
+            try:
+                verdict = self._state_store.reserve_execution(
+                    idempotency_key=idem_key,
                     payment_id=payment_id,
                     event_id=event_id,
-                    executed=False,
+                    action=action_str,
+                    max_executions=MAX_AUTOMATED_EXECUTIONS,
+                    min_gap_seconds=policy_decision.cooldown_min_seconds,
+                    now=now,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Ledger reservation failed for %s: %s", event_id, exc)
+                self._release(idem_key)
+                return refused(
+                    ExecutionStatus.FAILED,
+                    "The execution ledger was unavailable, so nothing was executed",
+                    error=f"Ledger reservation failed: {exc}",
+                )
+            if verdict == "duplicate":
+                prior_row = self._state_store.get_execution(idem_key) or {}
+                return refused(
+                    ExecutionStatus.DUPLICATE,
+                    "Duplicate execution prevented (durable ledger); action "
+                    f"was already recorded with execution_id={prior_row.get('execution_id')}",
                     execution_id=prior_row.get("execution_id"),
-                    idempotency_key=idem_key,
-                    error=None,
-                    reason=(
-                        "Duplicate execution prevented (durable ledger); action "
-                        f"was already recorded with execution_id={prior_row.get('execution_id')}"
-                    ),
-                    timestamp=now,
+                )
+            if verdict != "reserved":
+                self._release(idem_key)
+                return refused(
+                    ExecutionStatus.REJECTED,
+                    f"Payment already has {MAX_AUTOMATED_EXECUTIONS} automated "
+                    "executions; no further automatic recovery"
+                    if verdict == "cap"
+                    else "The last attempt on this payment is inside the "
+                    f"{policy_decision.cooldown_min_seconds}s cooldown",
                 )
 
         # --- Execute via concrete implementation ---
@@ -352,11 +394,8 @@ class RecoveryExecutor(abc.ABC):
         if self._state_store is None:
             return
         try:
-            self._state_store.record_execution(
+            self._state_store.finish_execution(
                 idempotency_key=result.idempotency_key,
-                payment_id=result.payment_id,
-                event_id=result.event_id,
-                action=result.action_attempted,
                 status=result.status.value,
                 execution_id=result.execution_id,
                 executed=result.executed,
@@ -369,6 +408,11 @@ class RecoveryExecutor(abc.ABC):
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Durable execution record failed: %s", exc)
+
+    def _release(self, idem_key: str) -> None:
+        """Drop an in-memory claim for a key that was never executed."""
+        with self._claim_lock:
+            self._claimed_keys.discard(idem_key)
 
     @abc.abstractmethod
     def _do_execute(

@@ -49,10 +49,12 @@ def _sign(raw: bytes, secret: str = SECRET) -> str:
     return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
 
 
-def _post(raw: bytes, signature: str | None):
+def _post(raw: bytes, signature: str | None, event_id: str | None = None):
     headers = {"Content-Type": "application/json"}
     if signature is not None:
         headers["X-Razorpay-Signature"] = signature
+    if event_id is not None:
+        headers["X-Razorpay-Event-Id"] = event_id
     return client.post("/webhooks/razorpay", content=raw, headers=headers)
 
 
@@ -169,3 +171,35 @@ def test_the_event_model_refuses_other_currencies() -> None:
 
     with pytest.raises(ValidationError):
         FailedTransactionEvent.model_validate({"currency": "USD"})
+
+
+class TestRedeliveries:
+    def test_a_redelivered_event_is_acknowledged_once(self) -> None:
+        import uuid
+
+        raw = _body(id=f"pay_redeliver_{uuid.uuid4().hex[:8]}")
+        event_id = f"evt_{uuid.uuid4().hex}"
+        first = _post(raw, _sign(raw), event_id)
+        again = _post(raw, _sign(raw), event_id)
+        assert first.json()["processed"] is True
+        assert again.status_code == 200
+        assert again.json() == {
+            "accepted": True, "processed": False, "reason": "duplicate delivery",
+        }
+
+    def test_a_failed_delivery_can_be_retried(self, monkeypatch) -> None:
+        import uuid
+
+        from app import dashboard
+
+        raw = _body(id=f"pay_retry_{uuid.uuid4().hex[:8]}")
+        event_id = f"evt_{uuid.uuid4().hex}"
+
+        def boom(_event):
+            raise RuntimeError("database locked")
+
+        monkeypatch.setattr(dashboard._pipeline, "process", boom)
+        assert _post(raw, _sign(raw), event_id).status_code == 500
+        monkeypatch.undo()
+        monkeypatch.setattr(settings, "razorpay_webhook_secret", SECRET)
+        assert _post(raw, _sign(raw), event_id).json()["processed"] is True

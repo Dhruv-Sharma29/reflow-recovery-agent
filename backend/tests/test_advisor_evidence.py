@@ -9,6 +9,8 @@ authority it did not already have.
 
 from __future__ import annotations
 
+import pytest
+
 import json
 
 from tests import authed_client
@@ -25,11 +27,21 @@ client = authed_client(app)
 class TestPermittedActionMenu:
     def test_the_menu_is_the_policy_action_plus_its_alternatives(self) -> None:
         actions = RecoveryPolicyEngine.permitted_actions_for(
-            FailureCategory.BANK_DECLINE
+            FailureCategory.NETWORK_ERROR
         )
         values = [a.value for a in actions]
-        assert values[0] == "switch_payment_method"
-        assert "scheduled_retry" in values
+        assert values == ["immediate_retry", "scheduled_retry"]
+
+    @pytest.mark.parametrize(
+        "category",
+        [FailureCategory.BANK_DECLINE, FailureCategory.AUTHENTICATION_FAILURE],
+    )
+    def test_asking_the_customer_never_becomes_an_unattended_charge(
+        self, category
+    ) -> None:
+        """The default asks the customer to act, so a mandate debit is off the menu."""
+        actions = RecoveryPolicyEngine.permitted_actions_for(category)
+        assert not {"scheduled_retry", "immediate_retry"} & {a.value for a in actions}
 
     def test_a_cause_with_one_answer_offers_no_choice(self) -> None:
         """Where policy has a single answer, there is nothing to advise on."""

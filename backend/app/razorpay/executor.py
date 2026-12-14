@@ -54,7 +54,7 @@ import httpx
 from app.config import settings
 from app.executor.base import ExecOutcome, RecoveryExecutor, compute_idempotency_key
 from app.models.payment_event import FailedTransactionEvent, RazorpayContext
-from app.policy.result import PolicyAction, PolicyDecision
+from app.policy.result import CHARGE_ACTIONS, PolicyAction, PolicyDecision
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +70,7 @@ _REFERENCE_MAX = 40
 
 # Actions that move money without the customer present. Only these may charge
 # a saved mandate.
-_CHARGE_ACTIONS: frozenset[PolicyAction] = frozenset(
-    {
-        PolicyAction.SCHEDULED_RETRY,
-        PolicyAction.IMMEDIATE_RETRY,
-    }
-)
+_CHARGE_ACTIONS = CHARGE_ACTIONS
 
 # Actions whose whole point is to ask the customer to act. These become a
 # payment link that Razorpay delivers.

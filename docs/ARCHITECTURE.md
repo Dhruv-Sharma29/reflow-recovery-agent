@@ -28,19 +28,24 @@ FailedTransactionEvent
         │
    3b. Bounded choice     the advisor's suggestion becomes the action ONLY if
         │                 it is already inside permitted_actions, recovery is
-        │                 authorised, and confidence ≥ threshold.
+        │                 authorised, confidence ≥ threshold, and the
+        │                 suggestion named the cause the classifier verified.
         │
    4b. Bounded timing     the advisor may move the cooldown inside a published
         │                 window (0.5×–3× the default). Outside it is
         │                 discarded, never clamped.
         │
-   5. Executor            only policy-authorised actions. Durable idempotency
-        │                 ledger. Deferred retries are scheduled, not executed.
+   5. Executor            only policy-authorised actions. Reserves the key in
+        │                 the ledger before running, refusing past the
+        │                 per-payment cap or inside the cooldown. Deferred
+        │                 retries are scheduled, not executed.
         │
-   6. Outreach            customer contact, only for actions that warrant it.
-        │                 A silent rail retry is not contact.
+   6. Outreach            customer contact, only after a successful execution
+        │                 of an action that warrants it. A silent rail retry
+        │                 is not contact.
         │
-   7. Audit               append-only, hash-chained. (Outreach currently runs after it; see Known gaps.)
+   7. Audit               append-only, hash-chained, written last, so it
+                          includes any customer contact.
 ```
 
 `action_source` and `delay_source` record whether policy or the model chose,
@@ -74,17 +79,21 @@ so the audit trail says who decided what.
 | `insufficient_funds` | `scheduled_retry` | 2 | 24h | — |
 | `expired_card` | `trigger_reauthorization` | 1 | — | — |
 | `network_error` | `immediate_retry` | 1 | — | `scheduled_retry` |
-| `bank_decline` | `switch_payment_method` | 1 | — | `scheduled_retry` |
-| `authentication_failure` | `resend_auth_prompt` | 1 | — | `scheduled_retry` |
+| `bank_decline` | `switch_payment_method` | 1 | — | — |
+| `authentication_failure` | `resend_auth_prompt` | 1 | — | — |
 | `checkout_abandoned` | `send_checkout_link` | 2 | 1h | `send_payment_reminder` |
 | `overdue_receivable` | `send_payment_reminder` | 3 | 72h | — |
 | `unknown` | `no_action` | 0 | — | — |
 
-Only three causes offer the advisor a genuine choice. Everywhere else policy is
+Where the default asks the customer to act, policy never offers an unattended
+charge as an alternative, so `bank_decline` and `authentication_failure` lose
+the `scheduled_retry` option their rules list. Only two causes offer the
+advisor a genuine choice. Everywhere else policy is
 decisive and there is nothing to decide — which is why the A/B reports its
 opportunity ceiling alongside its result.
 
-Above these sit a global attempt cap and an amount limit
+Above these sit a global attempt cap (at most 2 automated executions per
+payment, counted by the server, never taken from the request) and an amount limit
 (`AUTO_RECOVERY_AMOUNT_LIMIT`, default ₹5,000). Anything above the cap is
 escalated for manual handling and never retried automatically.
 
@@ -100,7 +109,14 @@ escalated for manual handling and never retried automatically.
 | Amount caps compare like with like | `currency` is `Literal["INR"]`; a non-INR webhook is acknowledged and not acted on |
 | Demo controls cannot run in production | `/reset` and `run-scheduled?now=` return 403 when `ENVIRONMENT=production` (the default); demo batches use an isolated in-memory store |
 | The webhook authenticates by signature alone | Separate `/webhooks` router without the dashboard key; HMAC-SHA256 over the raw body |
-| A replayed event is not executed twice | SHA-256 idempotency key, in-memory cache plus durable ledger. **Not yet race-safe or server-keyed; see Known gaps** |
+| A replayed event is not executed twice | Key = SHA-256 of event, payment and action (no client attempt number), claimed in the ledger's primary key **before** execution |
+| A payment cannot pass the cap under new event ids | The ledger reservation counts the payment's claims in the same locked transaction |
+| A client cannot lower its own attempt count | Pipeline takes the larger of `attempt_number` and the server's ledger count |
+| A cooldown cannot be skipped | Reservation refuses a claim inside the cooldown floor since the payment's last claim |
+| A rejected AI suggestion never chooses | Step 3b requires `recommendation_status == constrained` (succeeded, verified cause) |
+| "Ask the customer" never becomes "charge the mandate" | Charge actions are filtered out of the menu when the default is a customer action |
+| A webhook redelivery does not rerun the pipeline | `x-razorpay-event-id` is claimed once; released if processing fails |
+| A customer is contacted once per real execution | Outreach only on `success`, which happens at most once per key |
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash |
@@ -114,11 +130,11 @@ escalated for manual handling and never retried automatically.
 Raw `sqlite3`, no ORM.
 
 - `audit_log` — append-only. `previous_hash` + `record_hash` form the chain.
-- `execution_ledger` — idempotency key → outcome. Survives restarts. The key
-  still includes client-supplied fields and is written after execution, so
-  this does not yet make double-charging impossible (see Known gaps).
-- `recovery_attempts` — attempt history. Policy does **not** read it yet: the
-  retry cap uses the event's `attempt_number` (see Known gaps).
+- `execution_ledger` — one row per claimed execution, inserted as
+  `in_progress` before anything runs and updated with the outcome. The
+  primary key is the idempotency key; per-payment counts drive the cap.
+- `recovery_attempts` — attempt history, appended after each execution.
+- `webhook_deliveries` — Razorpay event ids already handled.
 - `scheduled_jobs` — deferred retries with their eligibility time.
 
 Deployment note: durable state needs a **persistent disk** (a paid Render
@@ -127,20 +143,15 @@ for the mock-executor demo only.
 
 ### Known gaps
 
-These guarantees are not yet structural, and are the next work item:
-
-- **Attempt count is client-supplied.** Policy reads `attempt_number` from the
-  request; the webhook hard-codes 1, so caps never trigger on live traffic.
-  Fix: count from `recovery_attempts` server-side.
-- **Idempotency is client-keyed and racy.** `event_id` and `attempt_number`
-  are in the key, and the ledger row is written after execution, so two
-  concurrent calls can both execute. Fix: server-derived key, UNIQUE
-  constraint, reserve-before-execute.
-- **Cooldowns are published, not enforced** by policy against the last
-  attempt time.
-- **Webhook redeliveries rerun the pipeline**: there is no dedup on
-  `x-razorpay-event-id`, and `payment.captured` does not cancel pending jobs.
-- **Outreach runs after the audit write** and on non-success outcomes.
+- **A crash mid-execution leaves an `in_progress` ledger row.** Replays of that
+  event return `duplicate` and the row counts toward the cap: fail-closed, but
+  it needs a person to reconcile against the gateway.
+- **An executor without a state store** (unit tests, ad-hoc scripts) only has
+  the in-process claim, not the cap or cooldown checks.
+- **`payment.captured` does not cancel pending jobs**, and there is no
+  standalone scheduler worker or atomic job claim yet.
+- **`overdue_receivable` allows 3 retries** but the global cap stops a payment
+  at 2 automated executions, so its third reminder never happens.
 - **One public credential.** `VITE_API_KEY` ships in the browser bundle and
   equals `API_SECRET_KEY`, which also unlocks `/process` and `/run-ab`.
 

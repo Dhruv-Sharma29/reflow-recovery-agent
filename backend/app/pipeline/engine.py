@@ -23,7 +23,7 @@ from app.outreach.dispatcher import OutreachResult, SimulatedOutreachDispatcher
 from app.persistence.store import RecoveryStateStore
 from app.pipeline.result import PipelineResult
 from app.policy.engine import RecoveryPolicyEngine
-from app.policy.result import PolicyDecision
+from app.policy.result import PolicyDecision, RecommendationStatus
 from app.recommendation.engine import RecoveryRecommender
 from app.recommendation.result import (
     ApprovedPaymentHistory,
@@ -109,6 +109,7 @@ class RecoveryPipeline:
             error_msg = "Invalid payment event provided to pipeline"
             logger.error(error_msg)
         else:
+            payment_event = self._with_server_attempt(payment_event)
             # 1. Classification
             try:
                 classification = self.classifier.classify(payment_event)
@@ -177,10 +178,18 @@ class RecoveryPipeline:
             # It must also be confident. An unsure advisor overriding a
             # deterministic default is how the A/B lost ground, so a low
             # confidence answer is recorded and then not acted on.
+            #
+            # Only a CONSTRAINED recommendation may choose: one that succeeded
+            # and named the cause the classifier verified, but preferred a
+            # different permitted action. A REJECTED one (wrong cause) is
+            # recorded and never acted on.
             if (
                 self.allow_model_action_choice
                 and policy_decision is not None
                 and recommendation is not None
+                and not recommendation.is_fallback
+                and policy_decision.recommendation_status
+                == RecommendationStatus.CONSTRAINED
                 and recommendation.suggested_action is not None
                 and policy_decision.automatic_recovery_allowed
                 and recommendation.suggested_action in policy_decision.permitted_actions
@@ -230,6 +239,11 @@ class RecoveryPipeline:
                 and policy_decision is not None
                 and recommendation is not None
                 and recommendation.suggested_delay_seconds is not None
+                and recommendation.success
+                and not recommendation.is_fallback
+                # A timing-only answer carries no action, so it is judged on
+                # the cause alone: it must name the one the classifier found.
+                and recommendation.suggested_cause == policy_decision.failure_category
                 and policy_decision.automatic_recovery_allowed
                 and cooldown > 0
                 and recommendation.confidence
@@ -294,7 +308,35 @@ class RecoveryPipeline:
         except Exception as exc:
             logger.warning("Pipeline: Escalation boundary failed: %s", exc)
 
-        # 7. Audit
+        # 7. Customer outreach, only once the action has actually run.
+        # SUCCESS happens at most once per idempotency key, so a replay, a
+        # duplicate or a merely scheduled job never contacts the customer
+        # again; a scheduled job's message goes out when the job runs.
+        if (
+            self.outreach is not None
+            and policy_decision is not None
+            and policy_decision.automatic_recovery_allowed
+            and execution is not None
+            and execution.status == ExecutionStatus.SUCCESS
+        ):
+            try:
+                outreach = self.outreach.dispatch(
+                    payment_event,
+                    policy_decision.action,
+                    reasoning.customer_message if reasoning is not None else None,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Pipeline: Outreach boundary failed: %s", exc)
+                outreach = OutreachResult(
+                    attempted=True, delivered=False,
+                    reason=f"Outreach failed: {exc}",
+                )
+
+        # 8. Audit, last, so the record includes any customer contact.
+        extra: dict = {"error": error_msg} if error_msg else {}
+        if outreach is not None and outreach.attempted:
+            extra["outreach_delivered"] = outreach.delivered
+            extra["outreach_reference"] = outreach.reference
         audit_write = None
         try:
             audit_write = self.audit_logger.record(
@@ -306,7 +348,7 @@ class RecoveryPipeline:
                 execution=execution,
                 escalation=escalation,
                 timestamp=now,
-                extra={"error": error_msg} if error_msg else None,
+                extra=extra or None,
             )
         except Exception as exc:
             logger.warning("Pipeline: Audit boundary failed: %s", exc)
@@ -330,26 +372,6 @@ class RecoveryPipeline:
             else:
                 final_outcome = AuditOutcome.RECORDED
 
-        # 6. Customer outreach for actions that need the customer to act.
-        if (
-            self.outreach is not None
-            and policy_decision is not None
-            and policy_decision.automatic_recovery_allowed
-            and execution is not None
-        ):
-            try:
-                outreach = self.outreach.dispatch(
-                    payment_event,
-                    policy_decision.action,
-                    reasoning.customer_message if reasoning is not None else None,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Pipeline: Outreach boundary failed: %s", exc)
-                outreach = OutreachResult(
-                    attempted=True, delivered=False,
-                    reason=f"Outreach failed: {exc}",
-                )
-
         return PipelineResult(
             payment_id=payment_id,
             event_id=event_id,
@@ -367,6 +389,33 @@ class RecoveryPipeline:
             error=error_msg,
             timestamp=now,
         )
+
+    def _with_server_attempt(
+        self, payment_event: FailedTransactionEvent
+    ) -> FailedTransactionEvent:
+        """Raise attempt_number to the server's own count when it is higher.
+
+        attempt_number arrives from the client. Taking the larger of it and
+        the ledger's count means a client can make the policy stricter but
+        never looser: resending attempt 1 for a payment already retried twice
+        still hits the cap. If the store is unreadable the event is passed
+        through unchanged, and the executor's reservation still enforces the
+        cap on its own.
+        """
+        store = self.state_store or getattr(self.executor, "state_store", None)
+        if store is None:
+            return payment_event
+        try:
+            server_attempt = store.next_attempt_number(
+                payment_event.razorpay_payment_id,
+                exclude_event_id=payment_event.event_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Pipeline: attempt count unavailable: %s", exc)
+            return payment_event
+        if server_attempt <= payment_event.attempt_number:
+            return payment_event
+        return payment_event.model_copy(update={"attempt_number": server_attempt})
 
     def _approved_payment_history(
         self, payment_event: FailedTransactionEvent

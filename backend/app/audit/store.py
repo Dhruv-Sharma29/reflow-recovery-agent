@@ -710,4 +710,6 @@ class AuditLogger:
             reasoning_is_fallback=(
                 reasoning.is_fallback if reasoning is not None else None
             ),
+            outreach_delivered=(extra or {}).get("outreach_delivered"),
+            outreach_reference=(extra or {}).get("outreach_reference"),
         )

@@ -888,6 +888,16 @@ async def razorpay_webhook(request: Request) -> dict[str, Any]:
     if event is None:
         return {"accepted": True, "processed": False, "reason": "no action warranted"}
 
+    # Razorpay redelivers until it sees a 2xx and names each event in this
+    # header. A repeat is acknowledged without re-running the pipeline, so it
+    # cannot re-audit or re-message the customer. Money is safe either way:
+    # the executor's ledger already refuses a second run of the same event.
+    delivery_id = request.headers.get("X-Razorpay-Event-Id")
+    if delivery_id and not await run_in_threadpool(
+        _state_store.claim_delivery, delivery_id
+    ):
+        return {"accepted": True, "processed": False, "reason": "duplicate delivery"}
+
     try:
         # The pipeline blocks (DB, LLM). Off the event loop, so one slow
         # delivery cannot stall every other request past Razorpay's 5s timeout.
@@ -895,6 +905,9 @@ async def razorpay_webhook(request: Request) -> dict[str, Any]:
         result = await run_in_threadpool(_pipeline.process, event)
     except Exception as exc:
         logger.error("Webhook pipeline processing failed: %s", exc)
+        if delivery_id:
+            # Let Razorpay's retry through: this delivery was never handled.
+            await run_in_threadpool(_state_store.release_delivery, delivery_id)
         raise HTTPException(status_code=500, detail=f"Pipeline error: {exc}") from exc
 
     return {

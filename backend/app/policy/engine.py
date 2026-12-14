@@ -37,6 +37,7 @@ from app.config import settings
 from app.classifier.result import ClassificationResult
 from app.models.payment_event import FailedTransactionEvent, FailureCategory
 from app.policy.result import (
+    CHARGE_ACTIONS,
     EscalationReason,
     PolicyAction,
     PolicyDecision,
@@ -48,8 +49,13 @@ from app.recommendation.result import RecoveryRecommendation
 # Constants
 # ---------------------------------------------------------------------------
 
-# Global hard cap: no more than 3 total automated attempts per transaction.
+# Global hard cap. ``attempt`` is the number of the recovery attempt about to
+# happen, counted by the server (see RecoveryPipeline); an attempt numbered
+# GLOBAL_MAX_ATTEMPTS or higher escalates. So a payment gets at most
+# MAX_AUTOMATED_EXECUTIONS automated executions, and the executor enforces
+# that same number atomically in the ledger.
 GLOBAL_MAX_ATTEMPTS = 3
+MAX_AUTOMATED_EXECUTIONS = GLOBAL_MAX_ATTEMPTS - 1
 
 # Default amount limit if none provided (from config: 500000 paise = ₹5,000)
 DEFAULT_AMOUNT_LIMIT = 500000
@@ -180,6 +186,21 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
 # ---------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------
+
+
+def _permitted(cat_policy: _CategoryPolicy) -> tuple[PolicyAction, ...]:
+    """The default action plus the alternatives the advisor may choose.
+
+    When the default asks the customer to act (a link, an auth prompt), an
+    unattended charge is never on the menu: the advisor must not be able to
+    turn "ask the customer" into "debit the mandate now".
+    """
+    if cat_policy.action in CHARGE_ACTIONS:
+        return (cat_policy.action, *cat_policy.alternatives)
+    return (
+        cat_policy.action,
+        *(a for a in cat_policy.alternatives if a not in CHARGE_ACTIONS),
+    )
 
 
 class RecoveryPolicyEngine:
@@ -337,7 +358,7 @@ class RecoveryPolicyEngine:
             cooldown_max_seconds=int(
                 cat_policy.cooldown_seconds * _COOLDOWN_MAX_FACTOR
             ),
-            permitted_actions=[cat_policy.action, *cat_policy.alternatives],
+            permitted_actions=list(_permitted(cat_policy)),
             amount_limit=self._amount_limit,
             recommendation_status=self._recommendation_status(
                 recommendation, category, cat_policy
@@ -388,8 +409,7 @@ class RecoveryPolicyEngine:
         """
         if category is None or category not in _CATEGORY_POLICIES:
             return ()
-        cat_policy = _CATEGORY_POLICIES[category]
-        return (cat_policy.action, *cat_policy.alternatives)
+        return _permitted(_CATEGORY_POLICIES[category])
 
     @staticmethod
     def cooldown_window_for(category: FailureCategory | None) -> dict[str, int]:

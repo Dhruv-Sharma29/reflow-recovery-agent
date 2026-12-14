@@ -107,10 +107,10 @@ class SimulatedOutreachDispatcher:
                 "channel": self._channel.value,
             }
         )
+        # The customer id stays out of logs; the audit row holds a pseudonym.
         logger.info(
-            "SimulatedOutreachDispatcher: %s to %s for %s",
+            "SimulatedOutreachDispatcher: %s for %s",
             self._channel.value,
-            payment_event.customer_id,
             payment_event.razorpay_payment_id,
         )
         return OutreachResult(
