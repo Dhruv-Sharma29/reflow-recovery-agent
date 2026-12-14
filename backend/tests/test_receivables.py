@@ -61,8 +61,9 @@ class TestPolicy:
         assert d.cooldown_seconds == 259_200
 
     def test_reminders_are_capped(self):
+        """Two, because the global cap stops every payment there anyway."""
         _, d = _decide(_invoice())
-        assert d.max_retries_for_category == 3
+        assert d.max_retries_for_category == 2
 
     def test_escalates_to_a_human_once_reminders_run_out(self):
         _, d = _decide(_invoice(attempt=5))
@@ -83,3 +84,12 @@ class TestOutreach:
         )
         assert r.attempted is True
         assert r.delivered is True
+
+
+def test_no_category_promises_more_than_the_global_cap():
+    """Config above the cap would never run; the module refuses to load it."""
+    from app.policy.engine import _CATEGORY_POLICIES, MAX_AUTOMATED_EXECUTIONS
+
+    assert all(
+        c.max_retries <= MAX_AUTOMATED_EXECUTIONS for c in _CATEGORY_POLICIES.values()
+    )

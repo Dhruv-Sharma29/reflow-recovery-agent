@@ -164,7 +164,9 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
     FailureCategory.OVERDUE_RECEIVABLE: _CategoryPolicy(
         category=FailureCategory.OVERDUE_RECEIVABLE,
         action=PolicyAction.SEND_PAYMENT_REMINDER,
-        max_retries=3,
+        # Two, not three: the global cap stops every payment at
+        # MAX_AUTOMATED_EXECUTIONS, so a third reminder could never be sent.
+        max_retries=2,
         # Chasing an invoice daily is harassment; 72h between reminders.
         cooldown_seconds=259_200,
         rule_id="policy.overdue_receivable.reminder_sequence",
@@ -181,6 +183,18 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
         reason_template="Unknown failure: no automatic action permitted",
     ),
 }
+
+# A category promising more retries than the global cap allows is config that
+# silently never runs. Refuse to start with one.
+_over_cap = [
+    c.category.value
+    for c in _CATEGORY_POLICIES.values()
+    if c.max_retries > MAX_AUTOMATED_EXECUTIONS
+]
+if _over_cap:
+    raise RuntimeError(
+        f"max_retries above the global cap of {MAX_AUTOMATED_EXECUTIONS}: {_over_cap}"
+    )
 
 
 # ---------------------------------------------------------------------------

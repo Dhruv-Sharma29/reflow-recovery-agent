@@ -82,7 +82,7 @@ so the audit trail says who decided what.
 | `bank_decline` | `switch_payment_method` | 1 | — | — |
 | `authentication_failure` | `resend_auth_prompt` | 1 | — | — |
 | `checkout_abandoned` | `send_checkout_link` | 2 | 1h | `send_payment_reminder` |
-| `overdue_receivable` | `send_payment_reminder` | 3 | 72h | — |
+| `overdue_receivable` | `send_payment_reminder` | 2 | 72h | — |
 | `unknown` | `no_action` | 0 | — | — |
 
 Where the default asks the customer to act, policy never offers an unattended
@@ -174,8 +174,6 @@ for the mock-executor demo only.
 - **The scheduler runs in the API process.** A second API instance runs its own
   loop; the atomic claim keeps them from running a job twice, but each instance
   needs the same database for that to hold.
-- **`overdue_receivable` allows 3 retries** but the global cap stops a payment
-  at 2 automated executions, so its third reminder never happens.
 - **The demo key is public by design.** `VITE_API_KEY` ships in the browser
   bundle, so it opens only the demo tier. `/run-ab` stays in that tier and can
   still spend up to 400 live model calls a request, bounded by the batch rate
