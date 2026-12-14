@@ -776,7 +776,9 @@ def _execute_batch(
         scheduler_summary = report.as_dict()
         recovered_amount += report.amount_recovered
         recovery_delays.extend(report.delays_seconds)
-        funnel["contacted"] += report.recovered + report.failed
+        funnel["contacted"] += (
+            report.recovered + report.failed + report.awaiting_capture
+        )
         funnel["confirmed_recovered"] += report.recovered
         # Attribute deferred recoveries to the scenario they came from, or
         # the per-scenario card would contradict the batch total.
@@ -794,11 +796,14 @@ def _execute_batch(
             outcomes["pending"] = max(
                 0, outcomes.get("pending", 0) - report.recovered
             )
-            # Reconcile recovery_actions with deferred retries that completed.
-            ra_retries_attempted += report.recovered + report.failed
-            ra_payments_recovered += report.recovered
-            ra_payments_pending = max(0, ra_payments_pending - report.recovered)
-            ra_execution_failed += report.failed
+        # Reconcile recovery_actions with every deferred retry that ran, not
+        # only when one of them recovered money.
+        ra_retries_attempted += (
+            report.recovered + report.failed + report.awaiting_capture
+        )
+        ra_payments_recovered += report.recovered
+        ra_payments_pending = max(0, ra_payments_pending - report.recovered)
+        ra_execution_failed += report.failed
 
     for bucket in by_category.values():
         if bucket["attempted_amount"] > 0:
@@ -1261,7 +1266,10 @@ def reset_state() -> dict[str, Any]:
 @router.get("/scheduled")
 def list_scheduled(
     status: str | None = Query(
-        default=None, description="Filter by job status (pending/done/failed)"
+        default=None, description=(
+            "Filter by job status "
+            "(pending/running/done/awaiting_capture/failed)"
+        )
     ),
 ) -> dict[str, Any]:
     """Read-only view of scheduled retry jobs."""

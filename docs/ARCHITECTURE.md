@@ -64,7 +64,7 @@ so the audit trail says who decided what.
 | `app/executor/` | Simulated and real execution behind one contract. |
 | `app/razorpay/` | Live sandbox executor, webhook ingestion, credential check. |
 | `app/outreach/` | Customer contact dispatch. |
-| `app/scheduler/` | Deferred retries whose cooldown has elapsed. |
+| `app/scheduler/` | Deferred retries whose cooldown has elapsed. A background thread runs them every `SCHEDULER_INTERVAL_SECONDS` (default 60; 0 turns it off). |
 | `app/persistence/` | Idempotency ledger, attempt history, scheduled jobs. |
 | `app/audit/` | Append-only hash-chained log, plus outcome aggregation. |
 | `app/evaluation/` | Harness: funnel stages, policy-isolation checks. |
@@ -118,6 +118,8 @@ escalated for manual handling and never retried automatically.
 | A cooldown cannot be skipped | Reservation refuses a claim inside the cooldown floor since the payment's last claim |
 | A rejected AI suggestion never chooses | Step 3b requires `recommendation_status == constrained` (succeeded, verified cause) |
 | "Ask the customer" never becomes "charge the mandate" | Charge actions are filtered out of the menu when the default is a customer action |
+| A scheduled job runs once | `claim_job` moves it `pending` → `running` with `WHERE status = 'pending'`; only the worker whose update hit a row executes it |
+| A sent link is not reported as a failed retry | A job whose execution succeeded without money moving is `awaiting_capture`, not `failed` |
 | A webhook redelivery does not rerun the pipeline | `x-razorpay-event-id` is claimed once; released if processing fails |
 | A customer is contacted once per real execution | Outreach only on `success`, which happens at most once per key |
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
@@ -138,7 +140,9 @@ Raw `sqlite3`, no ORM.
   primary key is the idempotency key; per-payment counts drive the cap.
 - `recovery_attempts` — attempt history, appended after each execution.
 - `webhook_deliveries` — Razorpay event ids already handled.
-- `scheduled_jobs` — deferred retries with their eligibility time.
+- `scheduled_jobs` — deferred retries with their eligibility time. Status runs
+  `pending` → `running` (claimed) → `done`, `awaiting_capture` (link sent or
+  debit queued, no money yet) or `failed`.
 
 Deployment note: durable state needs a **persistent disk** (a paid Render
 plan) or a Postgres port. The free-plan blueprint is ephemeral and suitable
@@ -151,8 +155,13 @@ for the mock-executor demo only.
   it needs a person to reconcile against the gateway.
 - **An executor without a state store** (unit tests, ad-hoc scripts) only has
   the in-process claim, not the cap or cooldown checks.
-- **`payment.captured` does not cancel pending jobs**, and there is no
-  standalone scheduler worker or atomic job claim yet.
+- **`payment.captured` does not cancel pending jobs**, and nothing yet moves an
+  `awaiting_capture` job to `done` when the customer pays.
+- **A crash mid-job leaves it `running`**, so it is never retried
+  automatically; a person has to look at it.
+- **The scheduler runs in the API process.** A second API instance runs its own
+  loop; the atomic claim keeps them from running a job twice, but each instance
+  needs the same database for that to hold.
 - **`overdue_receivable` allows 3 retries** but the global cap stops a payment
   at 2 automated executions, so its third reminder never happens.
 - **The demo key is public by design.** `VITE_API_KEY` ships in the browser

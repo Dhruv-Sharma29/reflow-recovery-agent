@@ -10,6 +10,8 @@ settings.operator_api_key = TEST_OPERATOR_KEY
 # Suites make hundreds of calls from one client; tests that check the limits
 # turn them back on.
 settings.rate_limit_enabled = False
+# Tests run the scheduler explicitly; a background pass would race them.
+settings.scheduler_interval_seconds = 0
 
 
 @pytest.fixture(autouse=True)

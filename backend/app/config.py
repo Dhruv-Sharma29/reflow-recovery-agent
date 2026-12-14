@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     operator_api_key: SecretStr = SecretStr("")
     # Per-client request limits on the routes that do work.
     rate_limit_enabled: bool = True
+    # How often the in-process worker runs due scheduled retries. 0 turns it
+    # off, leaving only the operator's /run-scheduled.
+    scheduler_interval_seconds: float = 60.0
     # Explicit local-development opt-in; ignored outside development.
     allow_unauthenticated_development: bool = False
     # Comma-separated list of browser origins allowed to call the API.

@@ -22,10 +22,18 @@ async def lifespan(app: FastAPI):
         )
     # Startup: the append-only audit store is initialized (tables ensured) when
     # the dashboard module is imported; surface the resolved database on boot.
-    from app.dashboard import _audit_logger
+    from app.dashboard import _audit_logger, _state_store, _worker_pipeline
+    from app.scheduler import start_background_worker
 
     logger.info("Audit store ready at %s", _audit_logger.database_url)
+    stop_scheduler = None
+    if settings.scheduler_interval_seconds > 0:
+        stop_scheduler = start_background_worker(
+            _state_store, _worker_pipeline, settings.scheduler_interval_seconds
+        )
     yield
+    if stop_scheduler is not None:
+        stop_scheduler()
     # Shutdown: nothing destructive — the shared connection is reused across
     # requests for the life of the process.
 

@@ -432,8 +432,24 @@ class RecoveryStateStore:
             ).fetchall()
         return [self._job_row(r) for r in rows]
 
+    def claim_job(self, job_id: str) -> bool:
+        """Move a job from pending to running. True only for the one caller that did.
+
+        The ``WHERE status = 'pending'`` makes the claim atomic: two workers
+        (or a manual run beside the background loop) can read the same due
+        job, but only one of them gets a row back from this update.
+        """
+        with self._lock:
+            cursor = self._connection.execute(
+                "UPDATE scheduled_jobs SET status = 'running', updated_at = ? "
+                "WHERE job_id = ? AND status = 'pending'",
+                (_now_iso(), job_id),
+            )
+            self._connection.commit()
+            return cursor.rowcount == 1
+
     def mark_job(self, job_id: str, status: str) -> None:
-        """Move a job out of pending (``done`` or ``failed``)."""
+        """Move a job to its final status (done, awaiting_capture or failed)."""
         with self._lock:
             self._connection.execute(
                 "UPDATE scheduled_jobs SET status = ?, updated_at = ? WHERE job_id = ?",

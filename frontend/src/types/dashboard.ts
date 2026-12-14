@@ -209,6 +209,8 @@ export interface SchedulerSummary {
   ran: number;
   recovered: number;
   failed: number;
+  /** Ran, but no money yet: an unpaid payment link or an unconfirmed debit. */
+  awaiting_capture?: number;
   amount_recovered?: number;
   job_ids: string[];
 }
