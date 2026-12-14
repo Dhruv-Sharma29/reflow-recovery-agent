@@ -124,6 +124,7 @@ escalated for manual handling and never retried automatically.
 | A customer is contacted once per real execution | Outreach only on `success`, which happens at most once per key |
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | The audit log holds no raw customer id | `customer_ref` is HMAC-SHA256 of the id under `AUDIT_HMAC_KEY` (domain-separated from the chain), so it groups repeats but cannot be reversed by hashing every id |
+| A failure does not expose internals | 500 responses and the stream's error frame carry a reference id; the exception is logged under that id, never returned |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |

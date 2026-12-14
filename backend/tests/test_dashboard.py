@@ -224,7 +224,10 @@ class TestDashboardProcess:
             )
             resp = client.post("/api/dashboard/process", json=payload)
             assert resp.status_code == 500
-            assert "Pipeline error" in resp.json()["detail"]
+            detail = resp.json()["detail"]
+            # The client gets a reference to look up, never the exception text.
+            assert "Catastrophic" not in detail
+            assert "reference" in detail
 
     def test_policy_decision_exact_projection(self):
         """8. Policy decision is represented exactly as returned by pipeline."""
@@ -313,3 +316,40 @@ def test_telemetry_reads_a_populated_audit_log():
     resp = client.get("/api/dashboard/telemetry")
     assert resp.status_code == 200
     assert resp.json()["total_processed"] >= 1
+
+
+
+def test_a_failed_webhook_does_not_echo_the_exception(monkeypatch):
+    """Razorpay's side sees a reference; the exception stays in our log."""
+    import hashlib
+    import hmac
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from app.config import settings
+    from app.pipeline.engine import RecoveryPipeline
+
+    monkeypatch.setattr(settings, "razorpay_webhook_secret", "whsec_test")
+    body = _json.dumps({
+        "event": "payment.failed",
+        "payload": {"payment": {"entity": {
+            "id": "pay_leak_1", "amount": 149900, "method": "upi",
+            "error_code": "BAD_REQUEST_ERROR",
+            "error_description": "insufficient balance",
+        }}},
+    }).encode()
+    signature = hmac.new(b"whsec_test", body, hashlib.sha256).hexdigest()
+
+    def explode(self, event):
+        raise RuntimeError("sqlite at /data/secret/path.db is locked")
+
+    with patch.object(RecoveryPipeline, "process", explode):
+        resp = TestClient(app).post(
+            "/webhooks/razorpay",
+            content=body,
+            headers={"X-Razorpay-Signature": signature},
+        )
+    assert resp.status_code == 500
+    assert "/data/secret" not in resp.text
+    assert "reference" in resp.json()["detail"]

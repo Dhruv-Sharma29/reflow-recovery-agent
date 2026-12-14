@@ -175,6 +175,20 @@ def _isolated_store() -> RecoveryStateStore:
     return RecoveryStateStore(database_url="sqlite:///:memory:")
 
 
+def _internal_error(what: str, exc: Exception) -> HTTPException:
+    """Log the exception under a reference and tell the client only the reference.
+
+    Exception text can carry SQL, file paths, upstream responses or payload
+    fragments, none of which belong in a response body.
+    """
+    reference = uuid.uuid4().hex[:12]
+    logger.error("%s failed [ref %s]: %s", what, reference, exc, exc_info=exc)
+    return HTTPException(
+        status_code=500,
+        detail=f"{what} failed (reference {reference}); the server log has the detail.",
+    )
+
+
 def _require_non_production(what: str) -> None:
     """Demo controls that skip cooldowns or erase the ledger. Never in production."""
     if settings.environment == "production":
@@ -213,8 +227,7 @@ def process_payment(event: FailedTransactionEvent) -> DashboardResponse:
     try:
         result = _pipeline.process(event)
     except Exception as exc:
-        logger.error("Pipeline processing failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Pipeline error: {exc}") from exc
+        raise _internal_error("Pipeline processing", exc) from exc
 
     return _pipeline_to_response(result, event)
 
@@ -247,10 +260,7 @@ def run_scheduled(
     try:
         report = run_due_jobs(_state_store, _worker_pipeline, now=evaluated_at)
     except Exception as exc:
-        logger.error("Scheduler run failed: %s", exc)
-        raise HTTPException(
-            status_code=500, detail=f"Scheduler error: {exc}"
-        ) from exc
+        raise _internal_error("Scheduler run", exc) from exc
 
     payload = report.as_dict()
     payload["evaluated_at"] = evaluated_at.isoformat()
@@ -383,8 +393,7 @@ def run_batch_stream(
             )
             frames.put(("summary", summary))
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Streaming batch failed: %s", exc)
-            frames.put(("error", {"message": str(exc)}))
+            frames.put(("error", {"message": _internal_error("Streaming batch", exc).detail}))
         finally:
             store.close()
             release_batch_slot()
@@ -934,11 +943,10 @@ async def razorpay_webhook(request: Request) -> dict[str, Any]:
         # ponytail: still inline; persist-then-worker when deliveries queue up.
         result = await run_in_threadpool(_pipeline.process, event)
     except Exception as exc:
-        logger.error("Webhook pipeline processing failed: %s", exc)
         if delivery_id:
             # Let Razorpay's retry through: this delivery was never handled.
             await run_in_threadpool(_state_store.release_delivery, delivery_id)
-        raise HTTPException(status_code=500, detail=f"Pipeline error: {exc}") from exc
+        raise _internal_error("Webhook processing", exc) from exc
 
     return {
         "accepted": True,
@@ -1253,8 +1261,7 @@ def reset_state() -> dict[str, Any]:
     try:
         _state_store.clear()
     except Exception as exc:  # noqa: BLE001
-        logger.error("Reset failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Reset error: {exc}") from exc
+        raise _internal_error("Reset", exc) from exc
     return {
         "cleared": True,
         "recovery_state_cleared": True,
@@ -1392,9 +1399,6 @@ def run_golden_path() -> DashboardResponse:
         # We always want the reasoner to run for the golden path to show the full output.
         result = _pipeline.process(event)
     except Exception as exc:
-        logger.error("Golden path failed: %s", exc)
-        raise HTTPException(
-            status_code=500, detail=f"Golden path error: {exc}"
-        ) from exc
+        raise _internal_error("Golden path", exc) from exc
         
     return _pipeline_to_response(result, event)
