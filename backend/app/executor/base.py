@@ -50,6 +50,9 @@ class ExecOutcome:
     # False only when a real gateway was actually contacted. Defaults to True
     # so an executor has to claim otherwise deliberately.
     simulated: bool = True
+    # The gateway says this exact request was already made (for example a
+    # reused reference id). Nothing new happened; the earlier attempt stands.
+    duplicate: bool = False
 
     @classmethod
     def coerce(cls, raw: "ExecOutcome | tuple[bool, str | None]") -> "ExecOutcome":
@@ -347,7 +350,24 @@ class RecoveryExecutor(abc.ABC):
             self._persist(result)
             return result
 
-        if success:
+        if outcome.duplicate:
+            result = ExecutionResult(
+                status=ExecutionStatus.DUPLICATE,
+                action_attempted=action_str,
+                payment_id=payment_id,
+                event_id=event_id,
+                executed=False,
+                execution_id=execution_id,
+                idempotency_key=idem_key,
+                error=exec_error,
+                reason="The gateway already holds this request; the earlier "
+                "attempt stands and nothing new was executed",
+                payment_status=outcome.payment_status,
+                amount_recovered=0,
+                simulated=outcome.simulated,
+                timestamp=now,
+            )
+        elif success:
             result = ExecutionResult(
                 status=ExecutionStatus.SUCCESS,
                 action_attempted=action_str,

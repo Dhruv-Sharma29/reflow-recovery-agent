@@ -484,6 +484,49 @@ class TestLinkRouting:
         assert 0 < len(reference) <= 40
 
 
+def _http_error(status: int, description: str) -> httpx.HTTPStatusError:
+    response = MagicMock()
+    response.status_code = status
+    response.json.return_value = {
+        "error": {"code": "BAD_REQUEST_ERROR", "description": description}
+    }
+    return httpx.HTTPStatusError("error", request=MagicMock(), response=response)
+
+
+class TestReusedReference:
+    """Our reference id is the idempotency key, so Razorpay refusing it as
+    already used means the link exists from an earlier attempt."""
+
+    def test_a_reused_reference_is_a_duplicate_not_a_failure(self, mandate_event):
+        result, _ = _run(
+            RazorpayTestExecutor(),
+            mandate_event,
+            _decision(PolicyAction.SEND_PAYMENT_REMINDER),
+            [_http_error(400, "An existing reference id has been passed.")],
+        )
+        assert result.status == ExecutionStatus.DUPLICATE
+        assert result.executed is False
+        assert result.amount_recovered == 0
+
+    def test_another_reference_error_is_still_a_failure(self, mandate_event):
+        result, _ = _run(
+            RazorpayTestExecutor(),
+            mandate_event,
+            _decision(PolicyAction.SEND_PAYMENT_REMINDER),
+            [_http_error(400, "reference_id: the length must be no more than 40.")],
+        )
+        assert result.status == ExecutionStatus.FAILED
+
+    def test_only_the_payment_link_call_is_read_this_way(self, mandate_event):
+        result, _ = _run(
+            RazorpayTestExecutor(),
+            mandate_event,
+            _decision(PolicyAction.SCHEDULED_RETRY),
+            [_http_error(400, "An existing reference id has been passed.")],
+        )
+        assert result.status == ExecutionStatus.FAILED
+
+
 class TestMissingPrerequisites:
     """A gap in the integration must never look like a declined payment."""
 

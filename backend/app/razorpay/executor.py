@@ -85,6 +85,22 @@ _LINK_ACTIONS: frozenset[PolicyAction] = frozenset(
 )
 
 
+def _is_reused_reference(status_code: int, description: str) -> bool:
+    """Razorpay's 400 for a payment-link reference id that was already used.
+
+    Razorpay documents it as "An existing reference id has been passed." The
+    exact API wording was not confirmed, so this matches the reference id plus
+    "existing" or "already", which leaves out the other reference-id 400
+    (length over 40).
+    """
+    text = description.lower().replace("_", " ")
+    return (
+        status_code == 400
+        and "reference id" in text
+        and ("existing" in text or "already" in text)
+    )
+
+
 def _not_attempted(reason: str) -> ExecOutcome:
     """No request was sent, so nothing about the payment has changed.
 
@@ -367,6 +383,19 @@ class RazorpayTestExecutor(RecoveryExecutor):
                 path,
                 payment_id,
             )
+            if path == "/payment_links" and _is_reused_reference(
+                exc.response.status_code, str(detail or "")
+            ):
+                # Our reference is the idempotency key, so this link was
+                # already created by an earlier attempt. Not a failure.
+                return {}, ExecOutcome(
+                    success=False,
+                    error=f"Razorpay already has this payment link: {detail}",
+                    payment_status=None,
+                    amount_recovered=0,
+                    simulated=False,
+                    duplicate=True,
+                )
             return {}, ExecOutcome(
                 success=False,
                 error=(

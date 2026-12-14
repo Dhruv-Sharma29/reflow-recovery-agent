@@ -110,6 +110,7 @@ escalated for manual handling and never retried automatically.
 | Demo controls cannot run in production | `/reset` and `run-scheduled?now=` return 403 when `ENVIRONMENT=production` (the default); demo batches use an isolated in-memory store |
 | The webhook authenticates by signature alone | Separate `/webhooks` router without the dashboard key; HMAC-SHA256 over the raw body |
 | A replayed event is not executed twice | Key = SHA-256 of event, payment and action (no client attempt number), claimed in the ledger's primary key **before** execution |
+| A payment link Razorpay already holds is not reported as a failure | The link's `reference_id` is that key; Razorpay's 400 for a reused reference id becomes `duplicate` (link calls only) |
 | A payment cannot pass the cap under new event ids | The ledger reservation counts the payment's claims in the same locked transaction |
 | A client cannot lower its own attempt count | Pipeline takes the larger of `attempt_number` and the server's ledger count |
 | A cooldown cannot be skipped | Reservation refuses a claim inside the cooldown floor since the payment's last claim |
