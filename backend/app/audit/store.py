@@ -15,6 +15,7 @@ This component NEVER:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -48,6 +49,32 @@ CREATE TABLE IF NOT EXISTS audit_log (
     record_hash TEXT NOT NULL
 )
 """
+
+# Defence against the application's own bugs and casual edits: the database
+# itself refuses to change a written record. Anyone holding the file can drop
+# these, which is what the keyed hash chain is for.
+_APPEND_ONLY_TRIGGERS_SQL = (
+    "CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log "
+    "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log "
+    "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+)
+
+
+def chain_hash(previous_hash: str | None, payload: str) -> str:
+    """Hash one record onto the chain.
+
+    With ``AUDIT_HMAC_KEY`` set this is HMAC-SHA256, so someone who can write
+    the database file still cannot recompute a valid chain after editing it.
+    Without a key it is plain SHA-256: it catches edits, but not a rewrite
+    that recomputes every hash.
+    """
+    message = (previous_hash or "").encode("utf-8") + payload.encode("utf-8")
+    key = settings.audit_hmac_key.get_secret_value()
+    if key:
+        return hmac.new(key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hashlib.sha256(message).hexdigest()
+
 
 _INSERT_SQL = """
 INSERT INTO audit_log (audit_id, recorded_at, event_id, payment_id, payload, previous_hash, record_hash)
@@ -170,6 +197,8 @@ class AuditLogger:
         self._connection = connect(self._database_url)
         self._lock = threading.Lock()
         self._connection.execute(_CREATE_TABLE_SQL)
+        for statement in _APPEND_ONLY_TRIGGERS_SQL:
+            self._connection.execute(statement)
         self._connection.commit()
 
     @property
@@ -223,12 +252,7 @@ class AuditLogger:
                 row = cursor.fetchone()
                 previous_hash = row[0] if row else None
 
-                # Compute current hash
-                hasher = hashlib.sha256()
-                if previous_hash:
-                    hasher.update(previous_hash.encode("utf-8"))
-                hasher.update(payload_str.encode("utf-8"))
-                record_hash = hasher.hexdigest()
+                record_hash = chain_hash(previous_hash, payload_str)
 
                 self._connection.execute(
                     _INSERT_SQL,
@@ -291,6 +315,7 @@ class AuditLogger:
                 "reason": f"Could not read the audit log: {exc}",
             }
 
+        keyed = bool(settings.audit_hmac_key.get_secret_value())
         expected_previous: str | None = None
         for index, (_rowid, audit_id, payload, previous_hash, record_hash) in enumerate(
             rows
@@ -300,6 +325,7 @@ class AuditLogger:
             if previous_hash != expected_previous:
                 return {
                     "valid": False,
+                    "keyed": keyed,
                     "records_checked": index,
                     "broken_at": audit_id,
                     "reason": (
@@ -308,24 +334,23 @@ class AuditLogger:
                     ),
                 }
 
-            hasher = hashlib.sha256()
-            if previous_hash:
-                hasher.update(previous_hash.encode("utf-8"))
-            hasher.update(payload.encode("utf-8"))
-            if hasher.hexdigest() != record_hash:
+            if chain_hash(previous_hash, payload) != record_hash:
                 return {
                     "valid": False,
+                    "keyed": keyed,
                     "records_checked": index,
                     "broken_at": audit_id,
                     "reason": (
                         "Stored hash does not match the payload — this "
-                        "record has been edited since it was written."
+                        "record has been edited since it was written, or was "
+                        "written under a different AUDIT_HMAC_KEY."
                     ),
                 }
             expected_previous = record_hash
 
         return {
             "valid": True,
+            "keyed": keyed,
             "records_checked": len(rows),
             "broken_at": None,
             "reason": (

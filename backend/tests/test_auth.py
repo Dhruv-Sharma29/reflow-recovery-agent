@@ -79,3 +79,12 @@ def test_production_refuses_to_boot_without_secrets(monkeypatch):
 def test_plain_client_is_unauthenticated():
     """Guards the suite itself: clients must not be authed implicitly."""
     assert TestClient(app).get("/api/dashboard/telemetry").status_code == 401
+
+
+def test_production_refuses_to_boot_without_an_audit_key(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "razorpay_webhook_secret", "whsec")
+    monkeypatch.setattr(settings, "audit_hmac_key", "")
+    with pytest.raises(RuntimeError, match="AUDIT_HMAC_KEY"):
+        with TestClient(app):
+            pass

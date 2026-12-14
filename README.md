@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-951%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-747-1c8a5e)
+![tests](https://img.shields.io/badge/tests-957%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-753-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-204-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -80,6 +80,7 @@ Keys come in two tiers, because the frontend's key is public:
 | `GET` | `/api/dashboard/risk` | Revenue-at-risk rollups by merchant, repeat customer, and subscription |
 | `GET` | `/api/dashboard/telemetry` | Recovery, fallback, cache, and latency metrics |
 | `GET` | `/api/dashboard/audit` | Read the append-only audit records |
+| `GET` | `/api/dashboard/audit/verify` | Recompute the audit hash chain now and report where it breaks, if anywhere |
 | `GET` | `/api/dashboard/audit/export` | Export the audit log as CSV |
 
 ### Integration
@@ -207,11 +208,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**951 unit tests**, last run locally on 2026-12-14:
+**957 unit tests**, last run locally on 2026-12-14:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **747 passed**, 2 deselected |
+| Backend (pytest) | **753 passed**, 2 deselected |
 | Frontend (vitest) | **204 passed** |
 | End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |
@@ -264,6 +265,7 @@ the ones that change behaviour most:
 | `CORS_ALLOW_ORIGINS` | Exact origins, comma-separated, never a wildcard |
 | `NIM_API_KEY` | Optional; without it, reasoning uses the deterministic fallback |
 | `RAZORPAY_WEBHOOK_SECRET` | Required for webhook ingestion; empty means refuse everything |
+| `AUDIT_HMAC_KEY` | Keys the audit hash chain; required in production. Changing it fails verification of earlier records |
 
 Do not commit `.env` files or credentials. The audit logger recursively redacts
 credential-like fields before persistence.
@@ -287,8 +289,9 @@ restart and redeploy. That is fine for the mock-executor demo and not for real
 money; the blueprint's header explains the paid-disk and Postgres options.
 
 1. New → Blueprint → point at `backend/render.yaml`
-2. Set `API_SECRET_KEY`, `RAZORPAY_WEBHOOK_SECRET` (the API will not start in
-   production without both) and optionally `NIM_API_KEY`
+2. Set `API_SECRET_KEY` and `RAZORPAY_WEBHOOK_SECRET` (the API will not start in
+   production without them; the blueprint generates `AUDIT_HMAC_KEY`, the third
+   required value) and optionally `NIM_API_KEY`
 3. Set `CORS_ALLOW_ORIGINS` to your Vercel URL
 
 `ENVIRONMENT=production` is set by the blueprint (and is also the default), so
@@ -304,6 +307,7 @@ to wake, which exceeds the frontend's request timeout, so warm it before demoing
 | API | `DATABASE_URL` | `sqlite:////tmp/recovery.db` (ephemeral) on free; a mounted disk path on paid |
 | API | `ENVIRONMENT` | `production` (default), `development` or `test` |
 | API | `RAZORPAY_WEBHOOK_SECRET` | Required in production |
+| API | `AUDIT_HMAC_KEY` | Required in production; the blueprint generates it |
 | API | `CORS_ALLOW_ORIGINS` | Comma-separated allowlist |
 | API | `API_SECRET_KEY` | Demo tier: protects every dashboard route |
 | API | `OPERATOR_API_KEY` | Optional, server-only: operator routes |

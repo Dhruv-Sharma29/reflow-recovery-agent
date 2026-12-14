@@ -1309,6 +1309,12 @@ def get_audit_log(
     return AuditLogResponse(records=records, count=len(records), total=total)
 
 
+@router.get("/audit/verify")
+def verify_audit_log() -> dict[str, Any]:
+    """Recompute the audit hash chain now and say whether it still holds."""
+    return _audit_logger.verify_chain()
+
+
 @router.get("/audit/export", dependencies=[Depends(require_operator)])
 def export_audit_log():
     from fastapi.responses import PlainTextResponse

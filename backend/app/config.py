@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # Server-only key for operator routes (reset, scheduler, export, live
     # /process). Never put it in a VITE_ variable.
     operator_api_key: SecretStr = SecretStr("")
+    # Keys the audit hash chain (HMAC-SHA256). Without it the chain is plain
+    # SHA-256, which anyone with the database file can recompute. Required in
+    # production. Changing it makes earlier records fail verification.
+    audit_hmac_key: SecretStr = SecretStr("")
     # Per-client request limits on the routes that do work.
     rate_limit_enabled: bool = True
     # How often the in-process worker runs due scheduled retries. 0 turns it
@@ -74,6 +78,8 @@ class Settings(BaseSettings):
             missing.append("API_SECRET_KEY")
         if not self.razorpay_webhook_secret.get_secret_value():
             missing.append("RAZORPAY_WEBHOOK_SECRET")
+        if not self.audit_hmac_key.get_secret_value():
+            missing.append("AUDIT_HMAC_KEY")
         return missing
 
     @property

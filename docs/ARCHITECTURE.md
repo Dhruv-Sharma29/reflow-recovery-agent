@@ -125,8 +125,8 @@ escalated for manual handling and never retried automatically.
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
-| The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash |
-| Audit writes cannot be reversed | The audit module performs `INSERT` only — it has no update or delete path |
+| The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |
+| Audit writes cannot be reversed | The audit module performs `INSERT` only, and `BEFORE UPDATE`/`BEFORE DELETE` triggers make SQLite refuse both |
 | A missing integration is not a decline | Executor returns `not_attempted`, distinct from `failed` |
 
 ---
@@ -154,6 +154,12 @@ for the mock-executor demo only.
 
 ### Known gaps
 
+- **Dropping the newest audit records is not detected.** The chain proves
+  each record follows the one before it, so cutting rows off the end leaves a
+  valid shorter chain. Catching that needs the latest hash stored somewhere the
+  database holder cannot reach.
+- **There is no key rotation.** A new `AUDIT_HMAC_KEY` fails verification of
+  every earlier record; rotating means starting a new log.
 - **A crash mid-execution leaves an `in_progress` ledger row.** Replays of that
   event return `duplicate` and the row counts toward the cap: fail-closed, but
   it needs a person to reconcile against the gateway.

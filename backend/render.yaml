@@ -19,7 +19,8 @@ services:
     healthCheckPath: /health
     envVars:
       # Production disables /reset and the scheduler clock override, and the
-      # API refuses to boot without API_SECRET_KEY and RAZORPAY_WEBHOOK_SECRET.
+      # API refuses to boot without API_SECRET_KEY, RAZORPAY_WEBHOOK_SECRET and
+      # AUDIT_HMAC_KEY.
       - key: ENVIRONMENT
         value: production
       - key: DATABASE_URL
@@ -41,6 +42,10 @@ services:
       # Required in production: the webhook's only authentication.
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
+      # Keys the audit hash chain. Generated once by Render and kept across
+      # deploys; changing it makes earlier audit records fail verification.
+      - key: AUDIT_HMAC_KEY
+        generateValue: true
       - key: EXECUTOR_MODE
         value: mock
       - key: RAZORPAY_KEY_ID

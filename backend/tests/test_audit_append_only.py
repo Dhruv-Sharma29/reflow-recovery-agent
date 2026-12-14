@@ -113,11 +113,80 @@ class TestTheChainVerifies:
             assert previous == earlier_hash
 
 
+def _attacker(db) -> sqlite3.Connection:
+    """Someone holding the database file: the triggers are theirs to drop."""
+    connection = sqlite3.connect(db)
+    connection.execute("DROP TRIGGER audit_log_no_update")
+    connection.execute("DROP TRIGGER audit_log_no_delete")
+    return connection
+
+
+class TestTheDatabaseRefusesEdits:
+    def test_an_update_is_refused(self, populated) -> None:
+        _, db = populated
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            sqlite3.connect(db).execute("UPDATE audit_log SET payload = '{}'")
+
+    def test_a_delete_is_refused(self, populated) -> None:
+        _, db = populated
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            sqlite3.connect(db).execute("DELETE FROM audit_log")
+
+
+class TestAKeyedChainResistsARewrite:
+    """Plain SHA-256 can be recomputed by whoever edits the file. HMAC cannot."""
+
+    @staticmethod
+    def _rewrite_whole_chain(db) -> None:
+        import hashlib
+
+        connection = _attacker(db)
+        rows = connection.execute(
+            "SELECT rowid, payload FROM audit_log ORDER BY rowid"
+        ).fetchall()
+        previous = None
+        for rowid, payload in rows:
+            if rowid == 3:
+                payload = payload.replace("evt_", "evt_forged_")
+            digest = hashlib.sha256(
+                ((previous or "") + payload).encode("utf-8")
+            ).hexdigest()
+            connection.execute(
+                "UPDATE audit_log SET payload = ?, previous_hash = ?, record_hash = ? "
+                "WHERE rowid = ?",
+                (payload, previous, digest, rowid),
+            )
+            previous = digest
+        connection.commit()
+
+    def test_without_a_key_a_full_rewrite_goes_unnoticed(self, populated) -> None:
+        """The limit of an unkeyed chain, stated as a test."""
+        logger, db = populated
+        self._rewrite_whole_chain(db)
+        assert logger.verify_chain()["valid"] is True
+
+    def test_with_a_key_the_same_rewrite_is_caught(self, tmp_path, monkeypatch) -> None:
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "audit_hmac_key", "audit-test-key")
+        db = tmp_path / "keyed.db"
+        logger = AuditLogger(database_url=f"sqlite:///{db}")
+        for n in range(5):
+            logger.record(_event(n), classification=_classification())
+        assert logger.verify_chain() | {"reason": None} == {
+            "valid": True, "keyed": True, "records_checked": 5,
+            "broken_at": None, "reason": None,
+        }
+
+        self._rewrite_whole_chain(db)
+        assert logger.verify_chain()["valid"] is False
+
+
 class TestTamperingIsDetected:
     def test_an_edited_payload_breaks_the_chain(self, populated) -> None:
         """The classic attack: quietly change what a decision said."""
         logger, db = populated
-        connection = sqlite3.connect(db)
+        connection = _attacker(db)
         connection.execute(
             "UPDATE audit_log SET payload = REPLACE(payload, 'escalate', 'recovered') "
             "WHERE rowid = 3"
@@ -135,7 +204,7 @@ class TestTamperingIsDetected:
     def test_a_deleted_row_breaks_the_chain(self, populated) -> None:
         """Removing an inconvenient decision must not go unnoticed."""
         logger, db = populated
-        connection = sqlite3.connect(db)
+        connection = _attacker(db)
         connection.execute("DELETE FROM audit_log WHERE rowid = 3")
         connection.commit()
 
@@ -146,7 +215,7 @@ class TestTamperingIsDetected:
     def test_a_forged_hash_still_breaks_the_link(self, populated) -> None:
         """Recomputing one record's own hash does not repair its successors."""
         logger, db = populated
-        connection = sqlite3.connect(db)
+        connection = _attacker(db)
         connection.execute(
             "UPDATE audit_log SET record_hash = 'deadbeef' WHERE rowid = 2"
         )
@@ -156,10 +225,21 @@ class TestTamperingIsDetected:
 
     def test_verification_reports_where_it_broke(self, populated) -> None:
         logger, db = populated
-        connection = sqlite3.connect(db)
+        connection = _attacker(db)
         connection.execute("DELETE FROM audit_log WHERE rowid = 4")
         connection.commit()
 
         result = logger.verify_chain()
         # Three records verified before the gap.
         assert result["records_checked"] == 3
+
+
+def test_the_api_verifies_the_live_chain() -> None:
+    from app.main import app
+    from tests import demo_client
+
+    response = demo_client(app).get("/api/dashboard/audit/verify")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valid"] is True
+    assert set(body) >= {"valid", "keyed", "records_checked", "broken_at", "reason"}
