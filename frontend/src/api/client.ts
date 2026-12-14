@@ -38,9 +38,9 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
  * Sent as X-API-Key when the backend is configured to require one.
  *
  * This is NOT a secret. Vite inlines env vars into the bundle at build time,
- * so anyone who opens the deployed page can read it. It deters casual traffic
- * against a public demo host; it is not access control. A backend that needs
- * real authentication has to do it per-user on the server.
+ * so anyone who opens the deployed page can read it. The backend treats it as
+ * the demo tier only: reset, the scheduler, audit export and live /process
+ * need a server-only OPERATOR_API_KEY, which must never go in a VITE_ variable.
  */
 /** Auth header, or nothing when the backend runs unauthenticated locally. */
 function authHeaders(): Record<string, string> {

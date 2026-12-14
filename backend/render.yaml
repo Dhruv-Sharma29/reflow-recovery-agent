@@ -34,6 +34,10 @@ services:
       # browser bundle's VITE_API_KEY is public, so this only gates demo use.
       - key: API_SECRET_KEY
         sync: false
+      # Optional, server-only. Opens reset, the scheduler, audit export and
+      # live /process. Leave unset to keep those routes switched off.
+      - key: OPERATOR_API_KEY
+        sync: false
       # Required in production: the webhook's only authentication.
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false

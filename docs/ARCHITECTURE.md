@@ -108,6 +108,8 @@ escalated for manual handling and never retried automatically.
 | An unsure model cannot override | `MODEL_ACTION_CHOICE_MIN_CONFIDENCE`, default 0.7 (self-reported, uncalibrated) |
 | Amount caps compare like with like | `currency` is `Literal["INR"]`; a non-INR webhook is acknowledged and not acted on |
 | Demo controls cannot run in production | `/reset` and `run-scheduled?now=` return 403 when `ENVIRONMENT=production` (the default); demo batches use an isolated in-memory store |
+| The public browser key cannot wipe state or charge a mandate | `/reset`, `/run-scheduled`, `/audit/export` and live `/process` require the server-only `OPERATOR_API_KEY` (`require_operator`); without it they return 503 outside development |
+| Expensive routes cannot be hammered | Per-client sliding-window limits (30/min single event, 5/min batch) and at most 2 concurrent batches, else 429 |
 | The webhook authenticates by signature alone | Separate `/webhooks` router without the dashboard key; HMAC-SHA256 over the raw body |
 | A replayed event is not executed twice | Key = SHA-256 of event, payment and action (no client attempt number), claimed in the ledger's primary key **before** execution |
 | A payment link Razorpay already holds is not reported as a failure | The link's `reference_id` is that key; Razorpay's 400 for a reused reference id becomes `duplicate` (link calls only) |
@@ -153,8 +155,11 @@ for the mock-executor demo only.
   standalone scheduler worker or atomic job claim yet.
 - **`overdue_receivable` allows 3 retries** but the global cap stops a payment
   at 2 automated executions, so its third reminder never happens.
-- **One public credential.** `VITE_API_KEY` ships in the browser bundle and
-  equals `API_SECRET_KEY`, which also unlocks `/process` and `/run-ab`.
+- **The demo key is public by design.** `VITE_API_KEY` ships in the browser
+  bundle, so it opens only the demo tier. `/run-ab` stays in that tier and can
+  still spend up to 400 live model calls a request, bounded by the batch rate
+  limit and the 2-batch cap. Rate limits are in memory and per process; behind
+  a proxy uvicorn does not trust, all callers share one budget.
 
 ---
 

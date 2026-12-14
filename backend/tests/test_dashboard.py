@@ -302,3 +302,14 @@ class TestDashboardAudit:
 
         data = resp.json()
         assert data["count"] >= 1
+
+
+def test_telemetry_reads_a_populated_audit_log():
+    """It used to read a field audit records do not have, so any record gave 500."""
+    assert client.post(
+        "/api/dashboard/process",
+        json=_make_event_payload(event_id="evt_telemetry_1", payment_id="pay_telemetry_1"),
+    ).status_code == 200
+    resp = client.get("/api/dashboard/telemetry")
+    assert resp.status_code == 200
+    assert resp.json()["total_processed"] >= 1

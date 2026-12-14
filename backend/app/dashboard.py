@@ -56,7 +56,17 @@ from app.pipeline.result import PipelineResult
 from app.policy.engine import RecoveryPolicyEngine
 from app.reasoning.engine import RecoveryReasoner
 
-from app.auth import get_api_key
+from app.auth import (
+    get_api_key,
+    require_operator,
+    require_operator_for_live_execution,
+)
+from app.ratelimit import (
+    acquire_batch_slot,
+    batch_limit,
+    release_batch_slot,
+    single_event_limit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +196,14 @@ def _require_non_production(what: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/process", response_model=DashboardResponse)
+@router.post(
+    "/process",
+    response_model=DashboardResponse,
+    dependencies=[
+        Depends(require_operator_for_live_execution),
+        Depends(single_event_limit),
+    ],
+)
 def process_payment(event: FailedTransactionEvent) -> DashboardResponse:
     """Run a payment event through the recovery pipeline.
 
@@ -202,7 +219,7 @@ def process_payment(event: FailedTransactionEvent) -> DashboardResponse:
     return _pipeline_to_response(result, event)
 
 
-@router.post("/run-scheduled")
+@router.post("/run-scheduled", dependencies=[Depends(require_operator)])
 def run_scheduled(
     now: str | None = Query(
         default=None,
@@ -290,7 +307,7 @@ def _fresh_batch(count: int, seed: int | None = None) -> list[FailedTransactionE
     return events
 
 
-@router.post("/run-batch")
+@router.post("/run-batch", dependencies=[Depends(batch_limit)])
 def run_batch(
     count: int = Query(default=25, ge=1, le=500, description="Events to process"),
     run_scheduler: bool = Query(
@@ -314,6 +331,7 @@ def run_batch(
     Repeatable by design: every call generates new event ids, so runs
     accumulate rather than deduplicating against earlier ones.
     """
+    acquire_batch_slot()
     store = _isolated_store()
     try:
         return _execute_batch(
@@ -326,6 +344,7 @@ def run_batch(
         )
     finally:
         store.close()
+        release_batch_slot()
 
 
 # A sentinel that cannot collide with a progress record, so the SSE drain loop
@@ -333,7 +352,7 @@ def run_batch(
 _STREAM_DONE = object()
 
 
-@router.get("/run-batch/stream")
+@router.get("/run-batch/stream", dependencies=[Depends(batch_limit)])
 def run_batch_stream(
     count: int = Query(10, ge=1, le=200),
     seed: int | None = Query(None),
@@ -347,9 +366,14 @@ def run_batch_stream(
     trip, so a batch that would otherwise be a long silence becomes a feed
     that fills in as the agent works through it.
     """
+    acquire_batch_slot()
     frames: queue.Queue[Any] = queue.Queue()
-    store = _isolated_store()
-    pipeline = _arm_pipeline(store, live_llm=explain)
+    try:
+        store = _isolated_store()
+        pipeline = _arm_pipeline(store, live_llm=explain)
+    except Exception:
+        release_batch_slot()
+        raise
 
     def _run() -> None:
         try:
@@ -363,6 +387,7 @@ def run_batch_stream(
             frames.put(("error", {"message": str(exc)}))
         finally:
             store.close()
+            release_batch_slot()
             # Always released, so a failed batch closes the stream rather than
             # leaving the client waiting on a connection that will never speak.
             frames.put(_STREAM_DONE)
@@ -1067,7 +1092,7 @@ def revenue_at_risk(
     }
 
 
-@router.post("/run-ab")
+@router.post("/run-ab", dependencies=[Depends(batch_limit)])
 def run_ab(
     count: int = Query(default=25, ge=1, le=200, description="Events per arm"),
     seed: int = Query(default=42, description="Same seed for both arms"),
@@ -1084,6 +1109,7 @@ def run_ab(
     # sweep every deferred retry pending from earlier batches and book the
     # money as its own, which produced differences the advisor never caused —
     # including recovery rates above 100%.
+    acquire_batch_slot()
     control_store = _isolated_store()
     treatment_store = _isolated_store()
     try:
@@ -1116,6 +1142,7 @@ def run_ab(
     finally:
         control_store.close()
         treatment_store.close()
+        release_batch_slot()
 
     def _median(arm: dict[str, Any]) -> int | None:
         return arm["timing"]["median_seconds"]
@@ -1208,7 +1235,7 @@ def _ab_note(choices: int, count: int, advisor: dict[str, Any]) -> str:
     )
 
 
-@router.post("/reset")
+@router.post("/reset", dependencies=[Depends(require_operator)])
 def reset_state() -> dict[str, Any]:
     """Clear recovery state so a demo can re-run cleanly. Test-mode only.
 
@@ -1274,7 +1301,7 @@ def get_audit_log(
     return AuditLogResponse(records=records, count=len(records), total=total)
 
 
-@router.get("/audit/export")
+@router.get("/audit/export", dependencies=[Depends(require_operator)])
 def export_audit_log():
     from fastapi.responses import PlainTextResponse
 
@@ -1295,11 +1322,15 @@ def get_telemetry() -> dict[str, Any]:
         recovered_count = sum(1 for r in records if r.final_outcome == AuditOutcome.RECOVERED)
         recovery_rate = (recovered_count / total_records) if total_records > 0 else 0.0
 
-        fallback_count = sum(1 for r in records if r.reasoning and r.reasoning.is_fallback)
-        total_reasoning = sum(1 for r in records if r.reasoning)
-        fallback_rate = (fallback_count / total_reasoning) if total_reasoning > 0 else 0.0
+        reasoned = [r for r in records if r.reasoning_is_fallback is not None]
+        fallback_count = sum(1 for r in reasoned if r.reasoning_is_fallback)
+        fallback_rate = (fallback_count / len(reasoned)) if reasoned else 0.0
 
-        latencies = [r.reasoning.latency_ms for r in records if r.reasoning and r.reasoning.latency_ms is not None]
+        latencies = [
+            r.recommendation_latency_ms
+            for r in records
+            if r.recommendation_latency_ms is not None
+        ]
         avg_latency = (sum(latencies) / len(latencies)) if latencies else 0.0
 
         cache = getattr(_pipeline.reasoner, 'cache', None)
@@ -1319,7 +1350,7 @@ def get_telemetry() -> dict[str, Any]:
     except Exception as exc:
         logger.error("Telemetry computation failed: %s", exc)
         raise HTTPException(status_code=500, detail="Could not compute telemetry") from exc
-@router.post("/golden-path")
+@router.post("/golden-path", dependencies=[Depends(single_event_limit)])
 def run_golden_path() -> DashboardResponse:
     """Run a fixed synthetic event through the full pipeline.
     

@@ -43,7 +43,13 @@ class Settings(BaseSettings):
     # Fail-safe default: a deployment that forgets ENVIRONMENT gets production
     # behaviour (demo controls off, startup checks on), not development.
     environment: Literal["development", "test", "production"] = "production"
+    # Public demo key: the frontend bundles it as VITE_API_KEY.
     api_secret_key: SecretStr = SecretStr("")
+    # Server-only key for operator routes (reset, scheduler, export, live
+    # /process). Never put it in a VITE_ variable.
+    operator_api_key: SecretStr = SecretStr("")
+    # Per-client request limits on the routes that do work.
+    rate_limit_enabled: bool = True
     # Explicit local-development opt-in; ignored outside development.
     allow_unauthenticated_development: bool = False
     # Comma-separated list of browser origins allowed to call the API.

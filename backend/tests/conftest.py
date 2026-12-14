@@ -1,11 +1,15 @@
 import pytest
 
 from app.config import settings
-from tests import TEST_API_KEY
+from tests import TEST_API_KEY, TEST_OPERATOR_KEY
 
 # Clients are NOT authenticated implicitly: use tests.authed_client(app) for
 # dashboard routes, so a plain TestClient really proves the unauthenticated path.
 settings.api_secret_key = TEST_API_KEY
+settings.operator_api_key = TEST_OPERATOR_KEY
+# Suites make hundreds of calls from one client; tests that check the limits
+# turn them back on.
+settings.rate_limit_enabled = False
 
 
 @pytest.fixture(autouse=True)

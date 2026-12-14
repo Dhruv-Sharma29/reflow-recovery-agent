@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-900%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-697-1c8a5e)
+![tests](https://img.shields.io/badge/tests-916%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-713-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-203-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -49,7 +49,15 @@ a deterministic, policy-grounded fallback.
 ## API
 
 `GET /health` is public. All `/api/dashboard/*` routes require an `X-API-Key`
-header matching `API_SECRET_KEY`, with access refused if the setting is empty. Only an explicit `ALLOW_UNAUTHENTICATED_DEVELOPMENT=true` together with `ENVIRONMENT=development` permits a local unauthenticated demo.
+header, with access refused if `API_SECRET_KEY` is empty. Only an explicit `ALLOW_UNAUTHENTICATED_DEVELOPMENT=true` together with `ENVIRONMENT=development` permits a local unauthenticated demo.
+
+Keys come in two tiers, because the frontend's key is public:
+
+- **`API_SECRET_KEY`** (the browser's `VITE_API_KEY`) opens the read routes, synthetic batches, the A/B run, the golden path and `/process` with the mock executor.
+- **`OPERATOR_API_KEY`** is server-only. It is the only key for `/reset`, `/run-scheduled`, `/audit/export` and `/process` with `EXECUTOR_MODE=razorpay_test`. Without it those routes return 503, except in development, where `API_SECRET_KEY` stands in.
+- The Razorpay webhook uses its signature, not a key.
+
+`/process` and `/golden-path` allow 30 calls a minute per client, the batch routes 5, and at most 2 batches run at once. Past that the API answers 429.
 
 ### Recovery
 
@@ -199,11 +207,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**900 unit tests**, last run locally on 2026-12-14:
+**916 unit tests**, last run locally on 2026-12-14:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **697 passed**, 2 deselected |
+| Backend (pytest) | **713 passed**, 2 deselected |
 | Frontend (vitest) | **203 passed** |
 | End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |
@@ -249,6 +257,8 @@ the ones that change behaviour most:
 | `AUTO_RECOVERY_AMOUNT_LIMIT` | Paise. Above this, escalate — never auto-retry. Default `500000` (₹5,000) |
 | `MODEL_ACTION_CHOICE_MIN_CONFIDENCE` | How sure the advisor must be to beat the policy default. Default `0.7`; raise toward 1.0 for pure deterministic policy |
 | `API_SECRET_KEY` | Required for dashboard access; blank keys refuse access by default |
+| `OPERATOR_API_KEY` | Server-only key for reset, the scheduler, audit export and live `/process`; unset switches them off outside development |
+| `RATE_LIMIT_ENABLED` | Default `true`; per-client limits on `/process`, `/golden-path` and batches |
 | `ALLOW_UNAUTHENTICATED_DEVELOPMENT` | Default `false`; local opt-in only when `ENVIRONMENT=development` |
 | `CORS_ALLOW_ORIGINS` | Exact origins, comma-separated, never a wildcard |
 | `NIM_API_KEY` | Optional; without it, reasoning uses the deterministic fallback |
@@ -294,7 +304,8 @@ to wake, which exceeds the frontend's request timeout, so warm it before demoing
 | API | `ENVIRONMENT` | `production` (default), `development` or `test` |
 | API | `RAZORPAY_WEBHOOK_SECRET` | Required in production |
 | API | `CORS_ALLOW_ORIGINS` | Comma-separated allowlist |
-| API | `API_SECRET_KEY` | Protects every dashboard route |
+| API | `API_SECRET_KEY` | Demo tier: protects every dashboard route |
+| API | `OPERATOR_API_KEY` | Optional, server-only: operator routes |
 | API | `NIM_API_KEY` | Optional |
 
 Any host running a container with a mounted volume works the same way. For true
