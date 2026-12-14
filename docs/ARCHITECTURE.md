@@ -133,7 +133,10 @@ escalated for manual handling and never retried automatically.
 
 ## Persistence
 
-Raw `sqlite3`, no ORM.
+Raw `sqlite3`, no ORM. Both stores open their connection through `app/db.py`:
+WAL journal (polls read beside a writer), a 5 s `busy_timeout`, and
+`BEGIN IMMEDIATE` wherever a read decides the write: the ledger reservation
+and the audit chain head.
 
 - `audit_log` — append-only. `previous_hash` + `record_hash` form the chain.
 - `execution_ledger` — one row per claimed execution, inserted as

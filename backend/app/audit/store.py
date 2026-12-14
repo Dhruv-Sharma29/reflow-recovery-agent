@@ -26,6 +26,7 @@ from typing import Any
 from app.audit.result import AuditOutcome, AuditRecord, AuditWriteResult
 from app.classifier.result import ClassificationResult
 from app.config import settings
+from app.db import connect, resolve_sqlite_path
 from app.escalation.result import EscalationResult, EscalationStatus
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
@@ -74,27 +75,6 @@ _SECRET_VALUE_PATTERNS = (
 )
 
 _REDACTED = "[REDACTED]"
-
-
-def resolve_sqlite_path(database_url: str) -> str:
-    """Map a SQLAlchemy-style sqlite URL to a sqlite3 path."""
-    url = (database_url or "").strip()
-    if not url:
-        return ":memory:"
-    if url in {":memory:", "sqlite://", "sqlite:///:memory:"}:
-        return ":memory:"
-    prefix = "sqlite:///"
-    if url.startswith(prefix):
-        path = url[len(prefix) :]
-        if path == ":memory:":
-            return ":memory:"
-        return path
-    if url.startswith("sqlite://"):
-        rest = url[len("sqlite://") :]
-        if rest.startswith("/") and not rest.startswith("///"):
-            return rest
-        return rest or ":memory:"
-    return url
 
 
 def _looks_secret_key(key: str) -> bool:
@@ -187,7 +167,7 @@ class AuditLogger:
             database_url if database_url is not None else settings.database_url
         )
         self._path = resolve_sqlite_path(self._database_url)
-        self._connection = sqlite3.connect(self._path, check_same_thread=False)
+        self._connection = connect(self._database_url)
         self._lock = threading.Lock()
         self._connection.execute(_CREATE_TABLE_SQL)
         self._connection.commit()
@@ -234,6 +214,9 @@ class AuditLogger:
             payload_str = json.dumps(payload, sort_keys=True)
 
             with self._lock:
+                # The chain head and the new row in one write transaction, so a
+                # second process cannot link to the same previous hash.
+                self._connection.execute("BEGIN IMMEDIATE")
                 cursor = self._connection.execute(
                     "SELECT record_hash FROM audit_log ORDER BY rowid DESC LIMIT 1"
                 )

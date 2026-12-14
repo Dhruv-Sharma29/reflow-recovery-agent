@@ -22,32 +22,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.config import settings
+from app.db import connect, resolve_sqlite_path
 
 logger = logging.getLogger(__name__)
 
-
-def resolve_sqlite_path(database_url: str) -> str:
-    """Map a SQLAlchemy-style sqlite URL to a sqlite3 path.
-
-    Kept local (rather than imported from app.audit.store) to avoid a circular
-    import: the executor imports this module, and app.audit.store transitively
-    imports the executor.
-    """
-    url = (database_url or "").strip()
-    if not url:
-        return ":memory:"
-    if url in {":memory:", "sqlite://", "sqlite:///:memory:"}:
-        return ":memory:"
-    prefix = "sqlite:///"
-    if url.startswith(prefix):
-        path = url[len(prefix):]
-        return ":memory:" if path == ":memory:" else path
-    if url.startswith("sqlite://"):
-        rest = url[len("sqlite://"):]
-        if rest.startswith("/") and not rest.startswith("///"):
-            return rest
-        return rest or ":memory:"
-    return url
 
 _CREATE_LEDGER_SQL = """
 CREATE TABLE IF NOT EXISTS execution_ledger (
@@ -121,7 +99,7 @@ class RecoveryStateStore:
             database_url if database_url is not None else settings.database_url
         )
         self._path = resolve_sqlite_path(self._database_url)
-        self._connection = sqlite3.connect(self._path, check_same_thread=False)
+        self._connection = connect(self._database_url)
         # The application shares one SQLite connection across the bounded
         # batch worker pool. SQLite connections are not safe to use
         # concurrently, even when ``check_same_thread`` is disabled.
