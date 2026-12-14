@@ -127,18 +127,24 @@ def redact_secrets(value: Any, key: str | None = None) -> Any:
 
 # Domain separator. This makes the reference stable across restarts so
 # repeat failures can be grouped, while keeping the raw id out of storage.
-# It is a pseudonym, not an anonymisation: the customer id space is small,
-# so treat customer_ref as sensitive, just less so than the id itself.
 _CUSTOMER_REF_SALT = "reflow.audit.customer_ref.v1"
 
 
 def _pseudonymise(customer_id: str | None) -> str | None:
-    """Stable, non-reversible-at-a-glance reference for a customer."""
+    """Stable reference for a customer that cannot be reversed without the key.
+
+    Keyed with ``AUDIT_HMAC_KEY`` (domain-separated from the chain hash). An
+    unkeyed hash of a small id space is reversible by trying every id, so
+    without the key (local development only) this is a pseudonym in name only.
+    """
     if not customer_id:
         return None
-    digest = hashlib.sha256(
-        f"{_CUSTOMER_REF_SALT}:{customer_id}".encode("utf-8")
-    ).hexdigest()
+    message = f"{_CUSTOMER_REF_SALT}:{customer_id}".encode("utf-8")
+    key = settings.audit_hmac_key.get_secret_value()
+    if key:
+        digest = hmac.new(key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    else:
+        digest = hashlib.sha256(message).hexdigest()
     return f"cref_{digest[:16]}"
 
 

@@ -243,3 +243,24 @@ def test_the_api_verifies_the_live_chain() -> None:
     body = response.json()
     assert body["valid"] is True
     assert set(body) >= {"valid", "keyed", "records_checked", "broken_at", "reason"}
+
+
+def test_customer_refs_need_the_key_to_reverse(monkeypatch) -> None:
+    """An unkeyed hash of cust_0..cust_N is found by trying them all."""
+    import hashlib
+
+    from app.audit.store import _CUSTOMER_REF_SALT, _pseudonymise
+    from app.config import settings
+
+    def guess(customer_id: str) -> str:
+        message = f"{_CUSTOMER_REF_SALT}:{customer_id}".encode("utf-8")
+        return "cref_" + hashlib.sha256(message).hexdigest()[:16]
+
+    monkeypatch.setattr(settings, "audit_hmac_key", "")
+    assert _pseudonymise("cust_42") == guess("cust_42")
+
+    monkeypatch.setattr(settings, "audit_hmac_key", "audit-test-key")
+    keyed = _pseudonymise("cust_42")
+    assert keyed != guess("cust_42")
+    assert keyed == _pseudonymise("cust_42"), "still stable, so repeats group"
+    assert keyed != _pseudonymise("cust_43")
