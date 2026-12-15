@@ -4,6 +4,10 @@ Classification is purely local: same input always yields the same output.
 No LLM, network, or random calls are used.
 
 Rule precedence (highest first):
+  0. Razorpay's ``error_reason``, when present. Razorpay's error code is only
+     BAD_REQUEST_ERROR, GATEWAY_ERROR or SERVER_ERROR, and its docs say to
+     branch on reason and source. A reason this table does not know is
+     UNKNOWN (escalated), never guessed from the description.
   1. Specific Razorpay-style error codes (exact, case-insensitive)
   2. Message-pattern matching (case-insensitive substrings; more specific
      phrases before generic ones such as "declined")
@@ -23,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.classifier.result import ClassificationCertainty, ClassificationResult
-from app.models.payment_event import FailedTransactionEvent, FailureCategory
+from app.models.payment_event import FailureCategory
 
 # Task brief uses "other" for unrecognized failures. The existing TASK-002
 # schema and synthetic dataset use FailureCategory.UNKNOWN ("unknown").
@@ -220,6 +224,69 @@ _MESSAGE_RULES: tuple[_MessageRule, ...] = (
 _GENERIC_ERROR_CODES = frozenset({"BAD_REQUEST_ERROR", "SERVER_ERROR"})
 
 
+def _reasons(category: FailureCategory, *names: str) -> dict[str, FailureCategory]:
+    return {name: category for name in names}
+
+
+# Razorpay error_reason values, from Razorpay's error-reasons reference
+# (razorpay.com/docs/.../errors/error-reasons, read 2026-12-15). Only reasons on
+# that page are listed. Anything else is UNKNOWN and goes to a person.
+_REASON_CATEGORIES: dict[str, FailureCategory] = {
+    **_reasons(FailureCategory.INSUFFICIENT_FUNDS, "insufficient_funds"),
+    **_reasons(FailureCategory.EXPIRED_CARD, "card_expired"),
+    # Transient: the only reasons where presenting the same payment again is
+    # a reasonable next step.
+    **_reasons(
+        FailureCategory.NETWORK_ERROR,
+        "server_error",
+        "gateway_technical_error",
+        "bank_technical_error",
+        "issuer_technical_error",
+        "payment_timed_out",
+        "psp_not_available",
+    ),
+    # Fails by rule until a daily or NPCI window resets.
+    **_reasons(
+        FailureCategory.LIMIT_EXCEEDED,
+        "transaction_frequency_limit_exceeded",
+        "transaction_daily_limit_exceeded",
+        "transaction_daily_count_exceeded",
+    ),
+    # The customer has to act: re-enter, re-authenticate or approve.
+    **_reasons(
+        FailureCategory.AUTHENTICATION_FAILURE,
+        "authentication_failed",
+        "incorrect_otp",
+        "incorrect_pin",
+        "incorrect_cvv",
+        "otp_expired",
+        "card_not_enrolled",
+        "pin_not_set",
+        "payment_cancelled",
+    ),
+    # Never retried on the same instrument.
+    **_reasons(
+        FailureCategory.HARD_DECLINE,
+        "card_declined",
+        "payment_declined",
+        "payment_risk_check_failed",
+        "debit_declined",
+        "debit_instrument_blocked",
+        "debit_instrument_inactive",
+        "invalid_vpa",
+        "vpa_resolution_failed",
+        "transaction_on_vpa_restricted",
+        "card_number_invalid",
+        "compliance_violation",
+        "otp_attempts_exceeded",
+        "pin_attempts_exceeded",
+        "transaction_limit_exceeded",
+    ),
+    # A bank-side failure with no detail; Razorpay's next step is another method.
+    **_reasons(FailureCategory.BANK_DECLINE, "payment_failed"),
+}
+
+
 def _normalize_text(value: Any) -> str:
     if value is None:
         return ""
@@ -236,25 +303,12 @@ def _normalize_message(value: Any) -> str:
 
 def _extract_fields(event: Any) -> dict[str, Any]:
     """Read classification inputs without mutating *event*."""
+    names = ("error_code", "error_description", "error_reason")
     if event is None:
-        return {"error_code": "", "error_description": ""}
-
-    if isinstance(event, FailedTransactionEvent):
-        return {
-            "error_code": event.error_code,
-            "error_description": event.error_description,
-        }
-
+        return {name: "" for name in names}
     if isinstance(event, Mapping):
-        return {
-            "error_code": event.get("error_code"),
-            "error_description": event.get("error_description"),
-        }
-
-    return {
-        "error_code": getattr(event, "error_code", None),
-        "error_description": getattr(event, "error_description", None),
-    }
+        return {name: event.get(name) for name in names}
+    return {name: getattr(event, name, None) for name in names}
 
 
 class FailureClassifier:
@@ -270,6 +324,10 @@ class FailureClassifier:
         fields = _extract_fields(event)
         error_code = _normalize_code(fields.get("error_code"))
         error_description = _normalize_message(fields.get("error_description"))
+        error_reason = _normalize_message(fields.get("error_reason"))
+
+        if error_reason:
+            return self._match_reason(error_reason)
 
         code_result = self._match_specific_code(error_code)
         if code_result is not None:
@@ -309,6 +367,29 @@ class FailureClassifier:
             reason="No specific error code or message pattern matched",
             rule_id="fallback.unrecognized",
             source_field="none",
+        )
+
+    def _match_reason(self, error_reason: str) -> ClassificationResult:
+        category = _REASON_CATEGORIES.get(error_reason)
+        if category is None:
+            return ClassificationResult(
+                category=UNRECOGNIZED_CATEGORY,
+                confidence=0.3,
+                certainty=ClassificationCertainty.LOW,
+                reason=(
+                    f"Razorpay reason '{error_reason}' is not in the reason table; "
+                    "a person decides rather than the description being guessed at"
+                ),
+                rule_id="reason.unmapped",
+                source_field="error_reason",
+            )
+        return ClassificationResult(
+            category=category,
+            confidence=1.0,
+            certainty=ClassificationCertainty.HIGH,
+            reason=f"Razorpay reason '{error_reason}' maps to {category.value}",
+            rule_id=f"reason.{error_reason}",
+            source_field="error_reason",
         )
 
     def _match_specific_code(self, error_code: str) -> ClassificationResult | None:

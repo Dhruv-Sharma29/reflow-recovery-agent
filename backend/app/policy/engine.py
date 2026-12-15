@@ -129,7 +129,7 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
         action=PolicyAction.SWITCH_PAYMENT_METHOD,
         max_retries=1,
         rule_id="policy.bank_decline.switch_method",
-        alternatives=(PolicyAction.SCHEDULED_RETRY,),
+        # No retry of the same instrument: a decline is not known to be soft.
         reason_template=(
             "Card declined by issuer: switch to alternate payment method "
             "(attempt {attempt}/{max_retries})"
@@ -140,7 +140,6 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
         action=PolicyAction.RESEND_AUTH_PROMPT,
         max_retries=1,
         rule_id="policy.auth_failure.resend_prompt",
-        alternatives=(PolicyAction.SCHEDULED_RETRY,),
         reason_template=(
             "Authentication/OTP failure: resend authentication prompt "
             "(attempt {attempt}/{max_retries})"
@@ -173,6 +172,34 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
         reason_template=(
             "Overdue receivable: send a payment reminder after a 72h cooldown "
             "(reminder {attempt}/{max_retries})"
+        ),
+    ),
+    FailureCategory.HARD_DECLINE: _CategoryPolicy(
+        category=FailureCategory.HARD_DECLINE,
+        action=PolicyAction.SWITCH_PAYMENT_METHOD,
+        # The issuer or a risk check will refuse this instrument again, so
+        # nothing ever re-presents it. The customer picks a new method or
+        # re-authorises; those are the only two actions on the menu.
+        max_retries=1,
+        rule_id="policy.hard_decline.never_retry",
+        alternatives=(PolicyAction.TRIGGER_REAUTHORIZATION,),
+        reason_template=(
+            "Hard decline: never retry this instrument; ask for another "
+            "payment method (attempt {attempt}/{max_retries})"
+        ),
+    ),
+    FailureCategory.LIMIT_EXCEEDED: _CategoryPolicy(
+        category=FailureCategory.LIMIT_EXCEEDED,
+        action=PolicyAction.SCHEDULED_RETRY,
+        # A daily or NPCI frequency limit: any retry inside the window fails
+        # by rule, so the earliest useful retry is a day later.
+        max_retries=1,
+        cooldown_seconds=86_400,
+        rule_id="policy.limit_exceeded.retry_next_window",
+        alternatives=(PolicyAction.SWITCH_PAYMENT_METHOD,),
+        reason_template=(
+            "Transaction limit reached: retry once the 24h window resets "
+            "(attempt {attempt}/{max_retries})"
         ),
     ),
     FailureCategory.UNKNOWN: _CategoryPolicy(

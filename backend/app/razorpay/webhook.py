@@ -139,7 +139,10 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
         logger.warning("Webhook: %s is %s, not INR; needs manual handling", payment_id, currency)
         return None
 
-    error = entity.get("error_code") or entity.get("error_reason") or "UNKNOWN"
+    # Razorpay's samples show these empty or null on some failures, so an
+    # absent code is "UNKNOWN", and the reason is read on its own, not as a
+    # stand-in for the code.
+    error = entity.get("error_code") or "UNKNOWN"
     created = entity.get("created_at")
     timestamp = (
         datetime.fromtimestamp(created, tz=timezone.utc)
@@ -153,6 +156,12 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
     except ValidationError as exc:
         # 400, not 500: a malformed payload will never succeed on redelivery.
         raise WebhookRejected(f"payment.failed payload is invalid: {exc.error_count()} error(s)") from exc
+
+
+def _field(entity, name: str) -> str | None:
+    """An optional Razorpay error field: absent, empty or null all mean None."""
+    value = entity.get(name)
+    return str(value)[:64] if value else None
 
 
 def _build_event(entity, notes, payment_id, error, timestamp) -> FailedTransactionEvent:
@@ -169,7 +178,10 @@ def _build_event(entity, notes, payment_id, error, timestamp) -> FailedTransacti
         amount=int(entity.get("amount") or 0),
         currency="INR",
         payment_method=_method(entity.get("method")),
-        error_code=str(error),
+        error_code=str(error)[:64],
+        error_reason=_field(entity, "error_reason"),
+        error_source=_field(entity, "error_source"),
+        error_step=_field(entity, "error_step"),
         # Truncated, not refused: a long gateway message is still a real failure.
         error_description=str(
             entity.get("error_description") or "Reported by Razorpay webhook"

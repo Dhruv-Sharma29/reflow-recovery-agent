@@ -15,7 +15,8 @@ executes. It has one bounded power, described below.
 ```
 FailedTransactionEvent
         │
-   1. Classifier          deterministic rules on the error code.
+   1. Classifier          deterministic rules: Razorpay's error_reason
+        │                 first, then the error code, then the description.
         │                 The event's self-reported failure_category is
         │                 never trusted as input.
         │
@@ -57,7 +58,7 @@ so the audit trail says who decided what.
 
 | Path | Responsibility |
 |---|---|
-| `app/classifier/` | Error code → failure category. Deterministic. |
+| `app/classifier/` | Razorpay `error_reason` (or, without one, error code and description) → failure category. Deterministic. An unrecognised reason is `unknown`, never guessed from the text. |
 | `app/recommendation/` | NIM advisory: cause, action, risk, retry timing. |
 | `app/policy/` | The authority. Rules, caps, permitted actions, cooldown windows. |
 | `app/pipeline/` | Orchestration and the bounded-choice gates. |
@@ -81,14 +82,23 @@ so the audit trail says who decided what.
 | `network_error` | `immediate_retry` | 1 | — | `scheduled_retry` |
 | `bank_decline` | `switch_payment_method` | 1 | — | — |
 | `authentication_failure` | `resend_auth_prompt` | 1 | — | — |
+| `hard_decline` | `switch_payment_method` | 1 | — | `trigger_reauthorization` |
+| `limit_exceeded` | `scheduled_retry` | 1 | 24h | `switch_payment_method` |
 | `checkout_abandoned` | `send_checkout_link` | 2 | 1h | `send_payment_reminder` |
 | `overdue_receivable` | `send_payment_reminder` | 2 | 72h | — |
 | `unknown` | `no_action` | 0 | — | — |
 
 Where the default asks the customer to act, policy never offers an unattended
-charge as an alternative, so `bank_decline` and `authentication_failure` lose
-the `scheduled_retry` option their rules list. Only two causes offer the
-advisor a genuine choice. Everywhere else policy is
+charge as an alternative. `hard_decline` covers Razorpay reasons where the
+issuer or a risk check refused the instrument (`card_declined`,
+`payment_declined`, `payment_risk_check_failed`, `invalid_vpa` and others):
+nothing re-presents that instrument. `limit_exceeded` covers daily and NPCI
+frequency limits, where a retry fails by rule until the window resets. Only
+the six technical reasons (`server_error`, `gateway_technical_error`,
+`bank_technical_error`, `issuer_technical_error`, `payment_timed_out`,
+`psp_not_available`) can lead to an immediate retry.
+
+Four causes offer the advisor a genuine choice. Everywhere else policy is
 decisive and there is nothing to decide — which is why the A/B reports its
 opportunity ceiling alongside its result.
 
@@ -125,6 +135,7 @@ escalated for manual handling and never retried automatically.
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | The audit log holds no raw customer id | `customer_ref` is HMAC-SHA256 of the id under `AUDIT_HMAC_KEY` (domain-separated from the chain), so it groups repeats but cannot be reversed by hashing every id |
 | A failure does not expose internals | 500 responses and the stream's error frame carry a reference id; the exception is logged under that id, never returned |
+| A hard decline is never retried on the same instrument | `hard_decline` permits only `switch_payment_method` or `trigger_reauthorization`; `test_razorpay_reasons.py` checks every mapped reason |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |

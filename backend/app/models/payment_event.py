@@ -38,6 +38,12 @@ class FailureCategory(str, Enum):
     AUTHENTICATION_FAILURE = "authentication_failure"
     OVERDUE_RECEIVABLE = "overdue_receivable"
     CHECKOUT_ABANDONED = "checkout_abandoned"
+    # The issuer or a risk check refused this instrument; retrying it fails
+    # again. Only a new method or a fresh authorisation can recover it.
+    HARD_DECLINE = "hard_decline"
+    # A daily or frequency limit on the card or UPI rail. A retry fails by
+    # rule until the window resets.
+    LIMIT_EXCEEDED = "limit_exceeded"
     UNKNOWN = "unknown"
 
 
@@ -130,6 +136,17 @@ class FailedTransactionEvent(BaseModel):
     )
     error_description: ErrorText = Field(
         ..., description="Human-readable failure description"
+    )
+    # Razorpay's granular error fields. Its docs say to branch on reason and
+    # source, not on description text; the code is only one of three values.
+    error_reason: Optional[ErrorCode] = Field(
+        default=None, description="Razorpay error_reason, e.g. insufficient_funds"
+    )
+    error_source: Optional[ErrorCode] = Field(
+        default=None, description="Razorpay error_source, e.g. customer, issuer, bank"
+    )
+    error_step: Optional[ErrorCode] = Field(
+        default=None, description="Razorpay error_step, e.g. payment_authorization"
     )
     failure_category: FailureCategory = Field(
         ..., description="Classified root-cause category"
