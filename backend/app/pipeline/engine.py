@@ -22,7 +22,11 @@ from app.models.payment_event import FailedTransactionEvent
 from app.outreach.dispatcher import OutreachResult, SimulatedOutreachDispatcher
 from app.persistence.store import RecoveryStateStore
 from app.pipeline.result import PipelineResult
-from app.policy.engine import RecoveryPolicyEngine
+from app.policy.engine import (
+    RecoveryPolicyEngine,
+    is_upi_mandate_charge,
+    next_upi_autopay_slot,
+)
 from app.policy.result import PolicyDecision, RecommendationStatus
 from app.recommendation.engine import RecoveryRecommender
 from app.recommendation.result import (
@@ -529,6 +533,10 @@ class RecoveryPipeline:
         cooldown has elapsed.
         """
         eligible_at = now + timedelta(seconds=cooldown_seconds)
+        if is_upi_mandate_charge(payment_event, policy_decision.action):
+            # NPCI: UPI AutoPay executes outside peak hours only.
+            eligible_at = next_upi_autopay_slot(eligible_at)
+            cooldown_seconds = int((eligible_at - now).total_seconds())
         action = policy_decision.action.value
         job_id = self.state_store.schedule_job(
             payment_id=payment_event.razorpay_payment_id,

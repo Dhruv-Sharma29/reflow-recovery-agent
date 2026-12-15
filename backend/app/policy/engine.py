@@ -31,6 +31,7 @@ Global stopping rules:
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
 from app.config import settings
@@ -39,6 +40,7 @@ from app.models.payment_event import (
     FailedTransactionEvent,
     FailureCategory,
     MandateStatus,
+    PaymentMethod,
     TransactionType,
 )
 from app.policy.result import (
@@ -85,6 +87,38 @@ _COOLDOWN_MAX_FACTOR = 3.0
 # opt out of that debit. So no charge of a saved mandate can land sooner, and
 # neither policy nor the advisor may schedule one sooner.
 MANDATE_PRE_DEBIT_NOTICE_SECONDS = 86_400
+
+
+# NPCI, UPI Consolidated Circular NPCI/UPI/CC/01 v1.0 (18 September 2026):
+# clause 12.8 row 5 has UPI AutoPay executions "initiated in non-peak hours",
+# at most 1 attempt and 3 retries per mandate sequence number; its definitions
+# put peak hours "currently observed between 10:00 hours to 13:00 hours and
+# from 17:00 hours to 21:30 hours". IST has no daylight saving, so a fixed
+# offset is exact.
+IST = timezone(timedelta(hours=5, minutes=30))
+UPI_PEAK_WINDOWS = ((time(10, 0), time(13, 0)), (time(17, 0), time(21, 30)))
+
+
+def next_upi_autopay_slot(at: datetime) -> datetime:
+    """``at``, or the end of the UPI peak window it falls in."""
+    local = at.astimezone(IST)
+    for start, end in UPI_PEAK_WINDOWS:
+        if start <= local.time() < end:
+            moved = local.replace(
+                hour=end.hour, minute=end.minute, second=0, microsecond=0
+            )
+            return moved.astimezone(at.tzinfo or timezone.utc)
+    return at
+
+
+def is_upi_mandate_charge(
+    event: FailedTransactionEvent, action: PolicyAction
+) -> bool:
+    return (
+        action in CHARGE_ACTIONS
+        and event.payment_method == PaymentMethod.UPI
+        and _is_mandate_debit(event)
+    )
 
 
 def _is_mandate_debit(event: FailedTransactionEvent) -> bool:

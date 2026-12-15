@@ -120,6 +120,12 @@ Two rules sit in front of the table:
   token), `immediate_retry` becomes `scheduled_retry`, every charge waits at
   least 24h, and the advisor's timing window starts at 24h, not half the
   category cooldown.
+- **UPI AutoPay runs outside peak hours.** NPCI's UPI Consolidated Circular
+  (NPCI/UPI/CC/01 v1.0, 18 Sep 2026, clause 12.8 row 5) requires AutoPay
+  executions in non-peak hours, defined as 10:00–13:00 and 17:00–21:30 IST. A
+  scheduled UPI mandate charge that would land in a peak window moves to its
+  end. The same row allows 1 attempt and 3 retries per mandate sequence
+  number; Reflow's cap of 2 automated executions stays inside it.
 
 Above these sit a global attempt cap (at most 2 automated executions per
 payment, counted by the server, never taken from the request) and an amount limit
@@ -158,6 +164,7 @@ escalated for manual handling and never retried automatically.
 | Reflow does not retry on top of Razorpay Subscriptions | A subscription invoice failure gets `no_action` until `subscription.halted`; checked end to end through the webhook |
 | An inactive mandate is never charged | Expired, paused or cancelled mandates permit `trigger_reauthorization` only |
 | No mandate is charged inside the RBI notice period | `MANDATE_PRE_DEBIT_NOTICE_SECONDS` (24h) floors the cooldown and the advisor's minimum for any mandate debit; `test_mandate_floor.py` checks 300 generated cases |
+| UPI AutoPay is never scheduled in NPCI peak hours | `next_upi_autopay_slot` moves a UPI mandate charge out of 10:00–13:00 and 17:00–21:30 IST when it is scheduled |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |
@@ -194,6 +201,9 @@ for the mock-executor demo only.
 
 ### Known gaps
 
+- **Peak-hour timing applies to scheduled jobs only.** A UPI mandate charge
+  run without a state store (tests, ad-hoc scripts) is not moved; with a
+  store every mandate charge is scheduled, because of the 24h floor.
 - **No 72-hour follow-up on a re-authorisation request.** The plan's "no
   response in 72h → escalate" timer is not built.
 - **Merchant-run eMandate debits** (no Razorpay invoice) are not held until the
