@@ -86,8 +86,10 @@ prompt version.
 | `app/scheduler/` | Deferred retries whose cooldown has elapsed. A background thread runs them every `SCHEDULER_INTERVAL_SECONDS` (default 60; 0 turns it off). |
 | `app/persistence/` | Idempotency ledger, attempt history, scheduled jobs. |
 | `app/audit/` | Append-only hash-chained log, plus outcome aggregation. |
-| `app/evaluation/` | Harness: funnel stages, policy-isolation checks. |
+| `app/evaluation/` | Harness, the simulated world, baselines B0–B6, the bandit and the pitch numbers. |
 | `app/ingestion/` | Seeded synthetic event generation. |
+| `app/api/` | HTTP routes split by concern: `recovery`, `admin` (operator key), `demo`, `reports`, `webhooks` (signature only); batch maths in `batch.py`. |
+| `app/services.py` | The stores and pipelines, built once and injected with `Depends(get_services)`; tests swap them with `app.dependency_overrides`. |
 
 ---
 

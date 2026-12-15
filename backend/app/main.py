@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.bodylimit import BodySizeLimit
 from app.config import settings
-from app.dashboard import router as dashboard_router, webhook_router
+from app.api import dashboard_router, webhook_router
 
 logger = logging.getLogger(__name__)
 
@@ -23,14 +23,16 @@ async def lifespan(app: FastAPI):
         )
     # Startup: the append-only audit store is initialized (tables ensured) when
     # the dashboard module is imported; surface the resolved database on boot.
-    from app.dashboard import _audit_logger, _state_store, _worker_pipeline
     from app.scheduler import start_background_worker
+    from app.services import get_services
 
-    logger.info("Audit store ready at %s", _audit_logger.database_url)
+    services = get_services()
+    logger.info("Audit store ready at %s", services.audit_logger.database_url)
     stop_scheduler = None
     if settings.scheduler_interval_seconds > 0:
         stop_scheduler = start_background_worker(
-            _state_store, _worker_pipeline, settings.scheduler_interval_seconds
+            services.state_store, services.worker_pipeline,
+            settings.scheduler_interval_seconds,
         )
     yield
     if stop_scheduler is not None:

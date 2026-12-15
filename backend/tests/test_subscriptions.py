@@ -135,7 +135,7 @@ class TestSubscriptionWebhooks:
                         "reason": "Razorpay is retrying the charge; no action"}
 
     def test_a_halt_is_escalated_once(self):
-        from app import dashboard
+        from app.services import get_services
 
         sub_id = f"sub_{uuid.uuid4().hex[:8]}"
         raw = _subscription_body("subscription.halted", id=sub_id)
@@ -147,7 +147,7 @@ class TestSubscriptionWebhooks:
         assert first["processed"] is True
         assert again["reason"] == "duplicate delivery"
         records = [
-            r for r in dashboard._audit_logger.list_records(limit=None)
+            r for r in get_services().audit_logger.list_records(limit=None)
             if r.event_id == f"evt_sub_halted_{sub_id}"
         ]
         assert len(records) == 1

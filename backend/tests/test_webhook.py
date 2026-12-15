@@ -156,7 +156,7 @@ class TestCurrencyAndShape:
     def test_a_foreign_currency_is_handed_to_a_person_not_chased(self) -> None:
         """A USD amount would otherwise be compared against a paise cap. It is
         acknowledged, never run through policy, and lands in the audit log."""
-        from app import dashboard
+        from app.services import get_services
         from app.audit.result import AuditOutcome
 
         raw = _body(id="pay_usd_1", currency="USD", amount=499900)
@@ -164,7 +164,7 @@ class TestCurrencyAndShape:
         assert response.status_code == 200
         assert "escalated" in response.json()["reason"]
         (record,) = [
-            r for r in dashboard._audit_logger.list_records(limit=None)
+            r for r in get_services().audit_logger.list_records(limit=None)
             if r.payment_id == "pay_usd_1"
         ]
         assert record.final_outcome is AuditOutcome.ESCALATED
@@ -200,7 +200,7 @@ class TestRedeliveries:
     def test_a_failed_delivery_can_be_retried(self, monkeypatch) -> None:
         import uuid
 
-        from app import dashboard
+        from app.services import get_services
 
         raw = _body(id=f"pay_retry_{uuid.uuid4().hex[:8]}")
         event_id = f"evt_{uuid.uuid4().hex}"
@@ -208,7 +208,7 @@ class TestRedeliveries:
         def boom(_event):
             raise RuntimeError("database locked")
 
-        monkeypatch.setattr(dashboard._pipeline, "process", boom)
+        monkeypatch.setattr(get_services().pipeline, "process", boom)
         assert _post(raw, _sign(raw), event_id).status_code == 500
         monkeypatch.undo()
         monkeypatch.setattr(settings, "razorpay_webhook_secret", SECRET)

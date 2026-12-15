@@ -15,7 +15,9 @@ import json
 
 from tests import authed_client
 
-from app.dashboard import _audit_logger
+from app.services import get_services
+
+_audit_logger = get_services().audit_logger
 from app.main import app
 from app.models.payment_event import FailureCategory
 from app.policy.engine import RecoveryPolicyEngine

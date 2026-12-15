@@ -154,7 +154,8 @@ class TestDashboardProcess:
         deferred and would never fail inline.
         """
         # We need to make the mock executor fail
-        from app.dashboard import _pipeline
+        from app.services import get_services
+        _pipeline = get_services().pipeline
 
         _pipeline.executor.simulate_failure = True
         _pipeline.executor.simulate_failure_message = "Downstream error"
@@ -209,7 +210,8 @@ class TestDashboardProcess:
 
     def test_pipeline_error(self):
         """7. Pipeline exception → 500 error with detail."""
-        from app.dashboard import _pipeline
+        from app.services import get_services
+        _pipeline = get_services().pipeline
         from app.pipeline.engine import RecoveryPipeline
 
         original = RecoveryPipeline.process

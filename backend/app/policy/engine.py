@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.config import settings
 from app.classifier.result import ClassificationResult
@@ -51,7 +51,9 @@ from app.policy.result import (
     PolicyDecision,
     RecommendationStatus,
 )
-from app.recommendation.result import RecoveryRecommendation
+
+if TYPE_CHECKING:  # annotations only; importing it at runtime closed a cycle
+    from app.recommendation.result import RecoveryRecommendation
 
 # ---------------------------------------------------------------------------
 # Constants

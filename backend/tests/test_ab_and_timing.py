@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from tests import authed_client
 
-from app.dashboard import _ab_note
+from app.api.demo import _ab_note
 from app.executor.mock import _capture_succeeds
 from app.main import app
 
@@ -281,7 +281,9 @@ class TestArmsAreIsolated:
     def _leave_jobs_pending(self) -> int:
         # Demo batches no longer touch the live store, so queue real work the
         # way production does: through the request pipeline.
-        from app.dashboard import _fresh_batch, _pipeline
+        from app.api.batch import _fresh_batch
+        from app.services import get_services
+        _pipeline = get_services().pipeline
 
         client.post("/api/dashboard/reset")
         for event in _fresh_batch(60, seed=3):
@@ -372,7 +374,7 @@ class TestRestraintIsPriced:
         assert model["per_customer_friction"] > model["per_issuer_attempt"]
 
     def test_refusing_nothing_costs_nothing(self) -> None:
-        from app.dashboard import _restraint_cost
+        from app.api.batch import _restraint_cost
 
         zero = {
             "extra_attempts": 0,
@@ -388,7 +390,7 @@ class TestAgreementIsAFinding:
     has told you something. Calling that "inconclusive" discards it."""
 
     def test_agreement_across_real_choices_is_conclusive(self) -> None:
-        from app.dashboard import _ab_note
+        from app.api.demo import _ab_note
 
         advisor = {
             "events_with_alternatives": 6,
@@ -402,7 +404,7 @@ class TestAgreementIsAFinding:
         assert "not a failure" in note
 
     def test_no_answers_is_still_inconclusive(self) -> None:
-        from app.dashboard import _ab_note
+        from app.api.demo import _ab_note
 
         advisor = {
             "events_with_alternatives": 6,
