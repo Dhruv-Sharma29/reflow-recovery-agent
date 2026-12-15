@@ -125,6 +125,10 @@ Two rules sit in front of the table:
   T+1, T+2 and T+3 and emails the customer; `subscription.halted` is the
   hand-over, and opens an escalation in the audit log. `subscription.pending`,
   `activated` and `charged` are acknowledged without action.
+- **A customer's opt-out is a refusal.** On a mandate debit, Razorpay's
+  `payment_declined` means the customer opted out of that debit (the right
+  RBI's E-mandate Framework 2026, clause 6(c), gives them). It gets
+  `no_action`: no retry, no message, no escalation.
 - **An inactive mandate is never charged.** With `mandate_status` expired,
   paused or cancelled, the only permitted action is `trigger_reauthorization`,
   once; a second attempt escalates.

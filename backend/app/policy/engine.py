@@ -462,6 +462,32 @@ class RecoveryPolicyEngine:
                 amount_limit=self._amount_limit,
             )
 
+        # --- The customer opted out of this mandate debit ---
+        # On a recurring charge Razorpay's payment_declined means "the customer
+        # opted out of the payment" (recurring card error codes page), the
+        # opt-out RBI's E-mandate Framework 2026, clause 6(c), guarantees. That
+        # is a refusal, not a failure: no retry, no message, no escalation.
+        if (
+            _is_mandate_debit(payment_event)
+            and (payment_event.error_reason or "").strip().lower() == "payment_declined"
+        ):
+            return PolicyDecision(
+                action=PolicyAction.NO_ACTION,
+                automatic_recovery_allowed=False,
+                reason=(
+                    "The customer opted out of this mandate debit; that is a "
+                    "refusal, so nothing is retried or sent"
+                ),
+                rule_id="policy.mandate.customer_opted_out",
+                failure_category=category,
+                escalation_required=False,
+                escalation_reason=None,
+                max_retries_for_category=0,
+                current_attempt=attempt,
+                amount=amount,
+                amount_limit=self._amount_limit,
+            )
+
         # --- An inactive mandate cannot be charged; only re-authorised ---
         if payment_event.mandate_status in _INACTIVE_MANDATES and category not in (
             FailureCategory.UNKNOWN,

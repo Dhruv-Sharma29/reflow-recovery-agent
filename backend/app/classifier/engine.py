@@ -284,6 +284,26 @@ _REASON_CATEGORIES: dict[str, FailureCategory] = {
     ),
     # A bank-side failure with no detail; Razorpay's next step is another method.
     **_reasons(FailureCategory.BANK_DECLINE, "payment_failed"),
+    # Recurring-card reasons, from Razorpay's recurring-payments card error
+    # codes page (razorpay.com/docs/payments/payment-gateway/s2s-integration/
+    # recurring-payments/cards/error-codes, read 2026-12-15). A token or mandate
+    # that is no longer usable needs the customer to re-authorise.
+    **_reasons(
+        FailureCategory.EXPIRED_CARD,
+        "token_expired",
+        "token_deleted",
+        "card_mandate_cancelled",
+        "card_mandate_paused",
+        "card_mandate_not_active",
+        "card_mandate_expired",
+    ),
+    # A mandate's per-cycle debit or daily pre-debit notification limit: a
+    # retry fails by rule until the window resets.
+    **_reasons(
+        FailureCategory.LIMIT_EXCEEDED,
+        "mandate_current_cycle_allowed_debit_exceeds",
+        "card_mandate_notification_limit_exceeded",
+    ),
 }
 
 

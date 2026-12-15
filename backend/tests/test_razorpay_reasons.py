@@ -155,3 +155,33 @@ def test_only_transient_reasons_allow_an_immediate_retry():
         "server_error", "gateway_technical_error", "bank_technical_error",
         "issuer_technical_error", "payment_timed_out", "psp_not_available",
     }
+
+
+class TestRecurringCardReasons:
+    """From Razorpay's recurring-payments card error codes page."""
+
+    @pytest.mark.parametrize(
+        "reason, category",
+        [
+            ("token_expired", FailureCategory.EXPIRED_CARD),
+            ("token_deleted", FailureCategory.EXPIRED_CARD),
+            ("card_mandate_cancelled", FailureCategory.EXPIRED_CARD),
+            ("mandate_current_cycle_allowed_debit_exceeds", FailureCategory.LIMIT_EXCEEDED),
+            ("card_mandate_notification_limit_exceeded", FailureCategory.LIMIT_EXCEEDED),
+        ],
+    )
+    def test_mapped(self, reason, category):
+        _, classification, _ = _decide(_payload(error_reason=reason))
+        assert classification.category is category
+
+    def test_an_opt_out_on_a_mandate_debit_is_a_refusal(self):
+        """RBI E-mandate Framework 2026, clause 6(c): the customer may opt out."""
+        _, _, decision = _decide(_payload(error_reason="payment_declined", token_id="token_1"))
+        assert decision.action is PolicyAction.NO_ACTION
+        assert decision.escalation_required is False
+        assert decision.rule_id == "policy.mandate.customer_opted_out"
+
+    def test_a_one_time_payment_declined_is_still_a_hard_decline(self):
+        _, classification, decision = _decide(_payload(error_reason="payment_declined"))
+        assert classification.category is FailureCategory.HARD_DECLINE
+        assert decision.action is PolicyAction.SWITCH_PAYMENT_METHOD
