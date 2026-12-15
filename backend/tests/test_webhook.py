@@ -153,12 +153,22 @@ class TestPayloadMapping:
 
 
 class TestCurrencyAndShape:
-    def test_a_foreign_currency_is_acknowledged_not_chased(self) -> None:
-        """A USD amount would otherwise be compared against a paise cap."""
-        raw = _body(currency="USD", amount=499900)
+    def test_a_foreign_currency_is_handed_to_a_person_not_chased(self) -> None:
+        """A USD amount would otherwise be compared against a paise cap. It is
+        acknowledged, never run through policy, and lands in the audit log."""
+        from app import dashboard
+        from app.audit.result import AuditOutcome
+
+        raw = _body(id="pay_usd_1", currency="USD", amount=499900)
         response = _post(raw, _sign(raw))
         assert response.status_code == 200
-        assert response.json()["processed"] is False
+        assert "escalated" in response.json()["reason"]
+        (record,) = [
+            r for r in dashboard._audit_logger.list_records(limit=None)
+            if r.payment_id == "pay_usd_1"
+        ]
+        assert record.final_outcome is AuditOutcome.ESCALATED
+        assert record.classification_category is None
 
     def test_an_invalid_amount_is_a_400_not_a_500(self) -> None:
         raw = _body(amount=0)

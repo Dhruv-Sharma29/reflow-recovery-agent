@@ -55,6 +55,19 @@ class WebhookRejected(Exception):
     """The payload is not a trustworthy Razorpay notification."""
 
 
+class NeedsPerson(Exception):
+    """A genuine notification this system must not act on alone.
+
+    Acknowledged to Razorpay (it is not malformed), and recorded as an
+    escalation so it does not disappear.
+    """
+
+    def __init__(self, payment_id: str, reason: str) -> None:
+        super().__init__(reason)
+        self.payment_id = payment_id
+        self.reason = reason
+
+
 def verify_signature(raw_body: bytes, signature: str | None) -> None:
     """Reject anything not signed with the configured webhook secret.
 
@@ -156,7 +169,11 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
         # Policy caps are in paise; acting on another currency would compare
         # dollars against a rupee cap. Acknowledge so Razorpay stops retrying.
         logger.warning("Webhook: %s is %s, not INR; needs manual handling", payment_id, currency)
-        return None
+        raise NeedsPerson(
+            str(payment_id),
+            f"Payment failed in {currency[:8]}, not INR; every cap is in paise, "
+            "so a person must handle it",
+        )
 
     # Razorpay's samples show these empty or null on some failures, so an
     # absent code is "UNKNOWN", and the reason is read on its own, not as a

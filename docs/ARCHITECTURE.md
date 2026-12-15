@@ -181,7 +181,7 @@ escalated for manual handling and never retried automatically.
 | The model cannot authorise recovery | `automatic_recovery_allowed` is set by policy only; step 3b cannot touch it |
 | The model cannot invent an action | Suggestion must be in `permitted_actions` |
 | An unsure model cannot override | `MODEL_ACTION_CHOICE_MIN_CONFIDENCE`, default 0.7 (self-reported, uncalibrated) |
-| Amount caps compare like with like | `currency` is `Literal["INR"]`; a non-INR webhook is acknowledged and not acted on |
+| Amount caps compare like with like | `currency` is `Literal["INR"]`; a non-INR webhook is acknowledged, never run through policy, and written to the audit log as an escalation for a person |
 | Demo controls cannot run in production | `/reset` and `run-scheduled?now=` return 403 when `ENVIRONMENT=production` (the default); demo batches use an isolated in-memory store |
 | The public browser key cannot wipe state or charge a mandate | `/reset`, `/run-scheduled`, `/audit/export` and live `/process` require the server-only `OPERATOR_API_KEY` (`require_operator`); without it they return 503 outside development |
 | Expensive routes cannot be hammered | Per-client sliding-window limits (30/min single event, 5/min batch) and at most 2 concurrent batches, else 429 |
