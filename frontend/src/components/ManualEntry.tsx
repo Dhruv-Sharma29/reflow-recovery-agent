@@ -69,6 +69,8 @@ export default function ManualEntry({ disabled, onSubmit }: ManualEntryProps) {
   const [method, setMethod] = useState<"upi" | "card" | "netbanking">("upi");
   const [txnType, setTxnType] = useState<"one_time" | "subscription">("one_time");
   const [mandate, setMandate] = useState<string>("none");
+  // Anchors the receivables reminder ladder; blank means "due now".
+  const [dueDate, setDueDate] = useState("");
   // Live-gateway identifiers. Empty by default: a synthetic event has no real
   // mandate, and the live executor refuses rather than inventing one.
   const [rzpCustomer, setRzpCustomer] = useState("");
@@ -98,6 +100,11 @@ export default function ManualEntry({ disabled, onSubmit }: ManualEntryProps) {
       // event's self-reported label and is never trusted as input.
       failure_category: "unknown",
       attempt_number: clamp(attempt, MIN_ATTEMPT, MAX_ATTEMPT),
+      // Midnight IST on the chosen day; only an invoice carries a due date.
+      due_date:
+        errorCode === "INVOICE_OVERDUE" && dueDate
+          ? new Date(`${dueDate}T00:00:00+05:30`).toISOString()
+          : undefined,
       mandate_status: mandate === "none" ? null : mandate,
       // Omitted entirely when blank, so an empty form stays indistinguishable
       // from an event that genuinely has no gateway context.
@@ -144,6 +151,23 @@ export default function ManualEntry({ disabled, onSubmit }: ManualEntryProps) {
             ))}
           </select>
         </div>
+
+        {errorCode === "INVOICE_OVERDUE" && (
+          <div className="form-field">
+            <label htmlFor="me-due-date">Due date</label>
+            <input
+              id="me-due-date"
+              type="date"
+              value={dueDate}
+              disabled={disabled}
+              onChange={(e) => setDueDate(e.target.value)}
+              data-testid="manual-due-date"
+            />
+            <span className="form-hint">
+              Reminders go out 3 days before, on the day, then after 7, 15 and 30 days
+            </span>
+          </div>
+        )}
 
         <div className={`form-field${amountInvalid ? " form-field--invalid" : ""}`}>
           <label htmlFor="me-amount">Amount (₹)</label>

@@ -414,6 +414,8 @@ export interface PaymentEventPayload {
   failure_category: string;
   attempt_number: number;
   mandate_status: string | null;
+  /** ISO timestamp; anchors the receivables reminder ladder. */
+  due_date?: string;
   /** Live-gateway identifiers. Absent unless deliberately supplied. */
   razorpay?: {
     customer_id: string | null;
