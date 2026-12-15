@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+from types import SimpleNamespace
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
@@ -19,7 +20,7 @@ from app.classifier.engine import FailureClassifier
 from app.escalation.handler import EscalationHandler
 from app.executor.base import RecoveryExecutor
 from app.executor.result import ExecutionResult, ExecutionStatus
-from app.models.payment_event import FailedTransactionEvent, FailureCategory
+from app.models.payment_event import FailedTransactionEvent
 from app.outreach.dispatcher import OutreachResult, SimulatedOutreachDispatcher
 from app.persistence.store import RecoveryStateStore
 from app.pipeline.result import PipelineResult
@@ -327,18 +328,18 @@ class RecoveryPipeline:
                 # Do NOT execute if policy denies, is missing, or is malformed.
                 pass
 
-            # A receivables reminder that ran now queues the next rung. (One
-            # that was scheduled instead is chained by the worker when it runs.)
-            if (
-                self.state_store is not None
-                and policy_decision is not None
-                and policy_decision.failure_category == FailureCategory.OVERDUE_RECEIVABLE
-                and execution is not None
-                and execution.executed
-            ):
-                from app.scheduler.worker import schedule_next_rung
+            # An action that ran now queues what follows it: the next
+            # receivables rung, or the 72h re-authorisation check. (A scheduled
+            # action is followed up by the worker when it runs.)
+            if self.state_store is not None and execution is not None and execution.executed:
+                from app.scheduler.worker import schedule_follow_ups
 
-                schedule_next_rung(self.state_store, payment_event, now)
+                schedule_follow_ups(
+                    self.state_store,
+                    SimpleNamespace(policy_decision=policy_decision, execution=execution),
+                    payment_event,
+                    now,
+                )
 
         # 6. Escalation Evaluation
         try:

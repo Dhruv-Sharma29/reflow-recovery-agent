@@ -143,6 +143,10 @@ def is_upi_mandate_charge(
 # 2026-12-15), not regulation.
 RECEIVABLE_LADDER_DAYS = (-3, 0, 7, 15, 30)
 
+# The implementation plan's rule for an expired or paused mandate: one
+# re-authorisation request, and "no response in 72h → escalate".
+REAUTH_RESPONSE_WINDOW_SECONDS = 72 * 3600
+
 
 def receivable_rung_at(event: FailedTransactionEvent, rung: int) -> datetime | None:
     """When reminder ``rung`` (1-based) is due, or None past the last rung."""

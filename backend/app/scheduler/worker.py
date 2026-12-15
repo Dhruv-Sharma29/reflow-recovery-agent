@@ -13,11 +13,16 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.models.payment_event import FailedTransactionEvent, FailureCategory
-from app.policy.engine import RECEIVABLE_LADDER_DAYS, next_receivable_rung
+from app.policy.engine import (
+    REAUTH_RESPONSE_WINDOW_SECONDS,
+    RECEIVABLE_LADDER_DAYS,
+    next_receivable_rung,
+)
+from app.policy.result import PolicyAction
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +37,8 @@ class SchedulerRunReport:
     # The action went through but no money has moved yet: a payment link the
     # customer has not paid, or a mandate debit the bank has not confirmed.
     awaiting_capture: int = 0
+    # Handed to a person: the job's follow-up was an escalation, not an action.
+    escalated: int = 0
     amount_recovered: int = 0
     job_ids: list[str] = field(default_factory=list)
     # Recovered amount and count per failure category, so a caller can
@@ -49,6 +56,7 @@ class SchedulerRunReport:
             "recovered": self.recovered,
             "failed": self.failed,
             "awaiting_capture": self.awaiting_capture,
+            "escalated": self.escalated,
             "amount_recovered": self.amount_recovered,
             "job_ids": list(self.job_ids),
             "delays_seconds": list(self.delays_seconds),
@@ -66,28 +74,49 @@ def schedule_next_rung(store, event: FailedTransactionEvent, now: datetime) -> s
     """
     following = next_receivable_rung(event, after=now)
     rung, at = following or (len(RECEIVABLE_LADDER_DAYS) + 1, now)
+    return _follow_up(store, event, rung, at, PolicyAction.SEND_PAYMENT_REMINDER)
+
+
+def schedule_reauth_check(store, event: FailedTransactionEvent, now: datetime) -> str:
+    """After a re-authorisation request, look again in 72 hours.
+
+    The implementation plan: "no response in 72h → escalate". The follow-up
+    is the next attempt, which policy refuses (one re-authorisation only) and
+    escalates, putting the customer in front of a person.
+    """
+    return _follow_up(
+        store,
+        event,
+        event.attempt_number + 1,
+        now + timedelta(seconds=REAUTH_RESPONSE_WINDOW_SECONDS),
+        PolicyAction.TRIGGER_REAUTHORIZATION,
+    )
+
+
+def _follow_up(store, event, attempt: int, at: datetime, action: PolicyAction) -> str:
     root = re.sub(r"_r\d+$", "", event.event_id)[:120]
     follow_up = event.model_copy(
-        update={"attempt_number": rung, "event_id": f"{root}_r{rung}"}
+        update={"attempt_number": attempt, "event_id": f"{root}_r{attempt}"}
     )
     return store.schedule_job(
         payment_id=event.razorpay_payment_id,
         event_id=follow_up.event_id,
-        action="send_payment_reminder",
+        action=action.value,
         next_eligible_at=at,
         event_json=follow_up.model_dump_json(),
     )
 
 
-def _is_ladder_step(result) -> bool:
+def schedule_follow_ups(store, result, event: FailedTransactionEvent, now: datetime) -> None:
+    """Queue whatever must happen after an action that just ran."""
     decision = getattr(result, "policy_decision", None)
     execution = getattr(result, "execution", None)
-    return (
-        decision is not None
-        and decision.failure_category == FailureCategory.OVERDUE_RECEIVABLE
-        and execution is not None
-        and getattr(execution, "executed", False)
-    )
+    if decision is None or execution is None or not getattr(execution, "executed", False):
+        return
+    if decision.failure_category == FailureCategory.OVERDUE_RECEIVABLE:
+        schedule_next_rung(store, event, now)
+    elif decision.action == PolicyAction.TRIGGER_REAUTHORIZATION:
+        schedule_reauth_check(store, event, now)
 
 
 def run_due_jobs(store, pipeline, now: datetime | None = None) -> SchedulerRunReport:
@@ -132,8 +161,7 @@ def run_due_jobs(store, pipeline, now: datetime | None = None) -> SchedulerRunRe
             report.job_ids.append(job_id)
             continue
 
-        if _is_ladder_step(result):
-            schedule_next_rung(store, event, evaluated_at)
+        schedule_follow_ups(store, result, event, evaluated_at)
 
         execution = result.execution
         recovered = 0
@@ -172,6 +200,11 @@ def run_due_jobs(store, pipeline, now: datetime | None = None) -> SchedulerRunRe
         elif execution is not None and execution.status == "success":
             report.awaiting_capture += 1
             store.mark_job(job_id, "awaiting_capture")
+        elif execution is None and getattr(
+            getattr(result, "escalation", None), "status", None
+        ) == "open":
+            report.escalated += 1
+            store.mark_job(job_id, "escalated")
         else:
             report.failed += 1
             store.mark_job(job_id, "failed")

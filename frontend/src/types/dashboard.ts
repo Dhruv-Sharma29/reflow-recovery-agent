@@ -211,6 +211,8 @@ export interface SchedulerSummary {
   failed: number;
   /** Ran, but no money yet: an unpaid payment link or an unconfirmed debit. */
   awaiting_capture?: number;
+  /** Follow-ups handed to a person (receivables hand-off, 72h re-auth check). */
+  escalated?: number;
   amount_recovered?: number;
   job_ids: string[];
 }

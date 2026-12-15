@@ -134,7 +134,9 @@ Two rules sit in front of the table:
   `no_action`: no retry, no message, no escalation.
 - **An inactive mandate is never charged.** With `mandate_status` expired,
   paused or cancelled, the only permitted action is `trigger_reauthorization`,
-  once; a second attempt escalates.
+  once; a second attempt escalates. Every re-authorisation request schedules a
+  check 72 hours later, which escalates: the plan's "no response in 72h →
+  escalate".
 - **A mandate charge waits for the pre-debit notice.** RBI's E-mandate
   Framework 2026, clause 6(a), has the issuer notify the customer at least 24
   hours before a card, PPI or UPI mandate debit. Where an unattended charge
@@ -237,7 +239,8 @@ and the audit chain head.
 - `webhook_deliveries` — Razorpay event ids already handled.
 - `scheduled_jobs` — deferred retries with their eligibility time. Status runs
   `pending` → `running` (claimed) → `done`, `awaiting_capture` (link sent or
-  debit queued, no money yet) or `failed`.
+  debit queued, no money yet), `escalated` (a follow-up handed to a person)
+  or `failed`.
 
 Deployment note: durable state needs a **persistent disk** (a paid Render
 plan) or a Postgres port. The free-plan blueprint is ephemeral and suitable
@@ -258,8 +261,9 @@ for the mock-executor demo only.
 - **Peak-hour timing applies to scheduled jobs only.** A UPI mandate charge
   run without a state store (tests, ad-hoc scripts) is not moved; with a
   store every mandate charge is scheduled, because of the 24h floor.
-- **No 72-hour follow-up on a re-authorisation request.** The plan's "no
-  response in 72h → escalate" timer is not built.
+- **The 72-hour re-authorisation check always escalates.** No signal yet says
+  the customer re-authorised, so the follow-up hands every request to a
+  person after 72 hours unless someone cancels the job.
 - **Merchant-run eMandate debits** (no Razorpay invoice) are not held until the
   previous debit's final status is known.
 - **Whether a failed subscription charge also fires `payment.failed`** is not
