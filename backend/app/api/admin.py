@@ -16,6 +16,9 @@ from app.auth import (
 )
 
 from app.api.common import _internal_error, _require_non_production
+from fastapi.responses import PlainTextResponse
+
+from app.observability import metrics
 from app.services import Services, get_services
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,12 @@ def run_scheduled(
     payload = report.as_dict()
     payload["evaluated_at"] = evaluated_at.isoformat()
     return payload
+
+
+@router.get("/metrics", dependencies=[Depends(require_operator)])
+def prometheus_metrics() -> PlainTextResponse:
+    """Request and outcome counters in Prometheus text format (operator only)."""
+    return PlainTextResponse(metrics.render(), media_type="text/plain; version=0.0.4")
 
 
 @router.post("/reset", dependencies=[Depends(require_operator)])

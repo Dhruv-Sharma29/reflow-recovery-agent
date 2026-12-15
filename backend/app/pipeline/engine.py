@@ -22,6 +22,7 @@ from app.executor.base import RecoveryExecutor
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
 from app.errors import reference
+from app.observability import metrics
 from app.outreach.dispatcher import OutreachResult, SimulatedOutreachDispatcher
 from app.persistence.store import RecoveryStateStore
 from app.pipeline.result import PipelineResult
@@ -434,6 +435,7 @@ class RecoveryPipeline:
             else:
                 final_outcome = AuditOutcome.RECORDED
 
+        metrics.inc("reflow_pipeline_outcomes_total", outcome=final_outcome.value)
         return PipelineResult(
             payment_id=payment_id,
             event_id=event_id,

@@ -10,7 +10,6 @@ from app.dashboard_models import AuditLogResponse
 
 from app.config import settings
 
-from app.audit.result import AuditOutcome
 from app.razorpay.health import check_credentials
 
 
@@ -223,22 +222,14 @@ def verify_audit_log(services: Services = Depends(get_services)) -> dict[str, An
 def get_telemetry(services: Services = Depends(get_services)) -> dict[str, Any]:
     """Expose operational metrics for the recovery agent."""
     try:
-        records = services.audit_logger.list_records(limit=None)
-
-        total_records = len(records)
-        recovered_count = sum(1 for r in records if r.final_outcome == AuditOutcome.RECOVERED)
+        totals = services.audit_logger.telemetry_totals()
+        total_records = totals["total"]
+        recovered_count = totals["recovered"]
         recovery_rate = (recovered_count / total_records) if total_records > 0 else 0.0
-
-        reasoned = [r for r in records if r.reasoning_is_fallback is not None]
-        fallback_count = sum(1 for r in reasoned if r.reasoning_is_fallback)
-        fallback_rate = (fallback_count / len(reasoned)) if reasoned else 0.0
-
-        latencies = [
-            r.recommendation_latency_ms
-            for r in records
-            if r.recommendation_latency_ms is not None
-        ]
-        avg_latency = (sum(latencies) / len(latencies)) if latencies else 0.0
+        fallback_rate = (
+            totals["fallback"] / totals["reasoned"] if totals["reasoned"] else 0.0
+        )
+        avg_latency = totals["average_latency_ms"]
 
         cache = getattr(services.pipeline.reasoner, 'cache', None)
         cache_hits = cache.hits if cache else 0

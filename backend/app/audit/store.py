@@ -472,6 +472,29 @@ class AuditLogger:
             records.append(AuditRecord.model_validate(data))
         return records
 
+    def telemetry_totals(self) -> dict[str, float]:
+        """Totals for /telemetry, aggregated in SQL rather than by loading and
+        re-parsing every record on each request."""
+        rows = self._read(
+            """
+            SELECT
+                COUNT(*),
+                SUM(json_extract(payload, '$.final_outcome') = 'recovered'),
+                SUM(json_extract(payload, '$.reasoning_is_fallback') IS NOT NULL),
+                SUM(json_extract(payload, '$.reasoning_is_fallback') = 1),
+                AVG(json_extract(payload, '$.recommendation_latency_ms'))
+            FROM audit_log
+            """
+        )
+        total, recovered, reasoned, fallback, latency = rows[0] if rows else (0, 0, 0, 0, None)
+        return {
+            "total": int(total or 0),
+            "recovered": int(recovered or 0),
+            "reasoned": int(reasoned or 0),
+            "fallback": int(fallback or 0),
+            "average_latency_ms": float(latency or 0.0),
+        }
+
     def count_records(self, *, outcome: str | None = None) -> int:
         """Return the total number of audit rows (optionally filtered)."""
         sql = "SELECT COUNT(*) FROM audit_log"

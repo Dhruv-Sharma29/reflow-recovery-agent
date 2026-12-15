@@ -7,6 +7,7 @@ from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.bodylimit import BodySizeLimit
+from app.observability import RequestContext, configure_logging
 from app.config import settings
 from app.api import dashboard_router, webhook_router
 
@@ -15,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging()
     missing = settings.production_config_errors()
     if missing:
         # Refuse to boot rather than serve a webhook that rejects everything
@@ -59,6 +61,8 @@ app.state.settings = settings
 # and it would expose the API to any origin.
 # Added before CORS so CORS wraps it and a 413 still reaches the browser.
 app.add_middleware(BodySizeLimit)
+# Outermost, so every response (a 413 included) carries a request id.
+app.add_middleware(RequestContext)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,

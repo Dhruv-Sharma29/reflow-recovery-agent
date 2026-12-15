@@ -81,6 +81,7 @@ Keys come in two tiers, because the frontend's key is public:
 | `GET` | `/api/dashboard/risk` | Revenue-at-risk rollups by merchant, repeat customer, and subscription |
 | `GET` | `/api/dashboard/telemetry` | Recovery, fallback, cache, and latency metrics |
 | `GET` | `/api/dashboard/audit` | Read the append-only audit records |
+| `GET` | `/api/dashboard/metrics` | Request and outcome counters, Prometheus text (operator key) |
 | `GET` | `/api/dashboard/audit/verify` | Recompute the audit hash chain now and report where it breaks, if anywhere |
 | `GET` | `/api/dashboard/audit/export` | Export the audit log as CSV |
 

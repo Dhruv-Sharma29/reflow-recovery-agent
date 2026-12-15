@@ -89,6 +89,7 @@ prompt version.
 | `app/evaluation/` | Harness, the simulated world, baselines B0–B6, the bandit and the pitch numbers. |
 | `app/ingestion/` | Seeded synthetic event generation. |
 | `app/api/` | HTTP routes split by concern: `recovery`, `admin` (operator key), `demo`, `reports`, `webhooks` (signature only); batch maths in `batch.py`. |
+| `app/observability.py` | JSON log lines carrying the request id (`X-Request-ID`), and request and pipeline-outcome counters in Prometheus text at the operator-only `/api/dashboard/metrics`. Stdlib only. |
 | `app/services.py` | The stores and pipelines, built once and injected with `Depends(get_services)`; tests swap them with `app.dependency_overrides`. |
 
 ---
