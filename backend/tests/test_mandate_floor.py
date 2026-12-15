@@ -85,3 +85,26 @@ def test_no_mandate_charge_is_ever_authorised_sooner_than_the_notice():
             assert PolicyAction.IMMEDIATE_RETRY not in charges
             if charges:
                 assert decision.cooldown_min_seconds >= DAY
+
+
+class TestTheAmountCapStaysUnderTheAfaThreshold:
+    """RBI E-mandate Framework 2026 clause 8(a); NPCI UPI circular clause 14.13."""
+
+    def test_the_policy_refuses_a_limit_above_15000_rupees(self):
+        with pytest.raises(ValueError, match="15,000"):
+            RecoveryPolicyEngine(amount_limit=1_500_001)
+
+    def test_exactly_15000_rupees_is_allowed(self):
+        assert RecoveryPolicyEngine(amount_limit=1_500_000).amount_limit == 1_500_000
+
+    def test_the_setting_cannot_be_configured_above_it(self):
+        from pydantic import ValidationError
+
+        from app.config import Settings
+
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, auto_recovery_amount_limit=2_000_000)
+
+    def test_a_zero_or_negative_limit_is_refused(self):
+        with pytest.raises(ValueError):
+            RecoveryPolicyEngine(amount_limit=0)

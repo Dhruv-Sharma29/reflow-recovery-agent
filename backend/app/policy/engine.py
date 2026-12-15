@@ -88,6 +88,13 @@ _COOLDOWN_MAX_FACTOR = 3.0
 # neither policy nor the advisor may schedule one sooner.
 MANDATE_PRE_DEBIT_NOTICE_SECONDS = 86_400
 
+# Same framework, clause 8(a): recurring transactions "may be authorised
+# without AFA up to ₹15,000/- per transaction" (₹1,00,000 for insurance, mutual
+# funds and credit-card bills, which Reflow does not single out). NPCI's UPI
+# circular, clause 14.13, applies the same threshold to AutoPay. Above it the
+# customer must authenticate, so no automatic recovery may run there.
+AFA_FREE_RECURRING_LIMIT_PAISE = 1_500_000
+
 
 # NPCI, UPI Consolidated Circular NPCI/UPI/CC/01 v1.0 (18 September 2026):
 # clause 12.8 row 5 has UPI AutoPay executions "initiated in non-peak hours",
@@ -323,6 +330,12 @@ class RecoveryPolicyEngine:
             self._amount_limit = amount_limit
         else:
             self._amount_limit = settings.auto_recovery_amount_limit
+        if not 0 < self._amount_limit <= AFA_FREE_RECURRING_LIMIT_PAISE:
+            raise ValueError(
+                f"amount_limit {self._amount_limit} must be between 1 and "
+                f"{AFA_FREE_RECURRING_LIMIT_PAISE} paise (₹15,000): no unattended "
+                "debit may need the customer's additional authentication"
+            )
 
     @property
     def amount_limit(self) -> int:

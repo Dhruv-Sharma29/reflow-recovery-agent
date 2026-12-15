@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,7 +22,11 @@ class Settings(BaseSettings):
     nim_base_url: str = "https://integrate.api.nvidia.com/v1"
     nim_model: str = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
     database_url: str = "sqlite:///./recovery.db"
-    auto_recovery_amount_limit: int = 500000
+    # Paise. Must stay at or below ₹15,000: RBI's E-mandate Framework 2026,
+    # clause 8(a), and NPCI's UPI Consolidated Circular, clause 14.13, allow
+    # recurring debits without additional authentication only up to that.
+    # An unattended charge above it would need the customer present.
+    auto_recovery_amount_limit: int = Field(default=500000, gt=0, le=1_500_000)
     # A typo such as "razorpay-test" fails at startup instead of silently
     # falling back to the mock executor.
     executor_mode: Literal["mock", "razorpay_test"] = "mock"
