@@ -21,8 +21,12 @@ Here the world is a separate object with stated priors:
 - An event left alone can cure itself (the customer pays anyway), with a
   per-cause probability swept across [0.0, 0.3].
 - Hard rules, not parameters: a charge on a hard decline never succeeds,
-  and an unattended debit above ₹15,000 fails (it would need the customer's
-  additional authentication: RBI E-mandate Framework 2026 cl. 8(a)).
+  an unattended debit above ₹15,000 fails (it would need the customer's
+  additional authentication: RBI E-mandate Framework 2026 cl. 8(a)), and an
+  abandoned checkout or an overdue invoice has no instrument to charge.
+- Stated assumption: any other event can be charged. The live executor
+  refuses an unattended charge without a saved mandate or token, so for
+  one-time payments charge outcomes here are optimistic.
 
 Outcomes are deterministic in (world seed, event, action, delay bucket), so
 every arm faces the same luck on the same event: paired comparisons
@@ -48,6 +52,9 @@ CAUSES = (
 ACTIONS = tuple(
     a.value for a in PolicyAction if a not in (PolicyAction.NO_ACTION, PolicyAction.ESCALATE)
 )
+# A charge cannot succeed: the issuer refused the instrument, or there never
+# was one (the customer left checkout; a B2B invoice has no mandate).
+_NOTHING_TO_CHARGE = frozenset({"hard_decline", "checkout_abandoned", "overdue_receivable"})
 # Causes whose charge only works once something recovers over time.
 _TIME_SENSITIVE = frozenset({"insufficient_funds", "limit_exceeded"})
 AFA_LIMIT_PAISE = 1_500_000
@@ -97,7 +104,7 @@ class World:
     ) -> float:
         cause = true_cause(event)
         act = PolicyAction(action)
-        if act in CHARGE_ACTIONS and cause == "hard_decline":
+        if act in CHARGE_ACTIONS and cause in _NOTHING_TO_CHARGE:
             return 0.0
         if act in CHARGE_ACTIONS and event.amount > AFA_LIMIT_PAISE:
             return 0.0

@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1101%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-895-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1115%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-909-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-206-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -213,11 +213,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1101 unit tests**, last run locally on 2026-12-15:
+**1115 unit tests**, last run locally on 2026-12-15:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **895 passed**, 2 deselected |
+| Backend (pytest) | **909 passed**, 2 deselected |
 | Frontend (vitest) | **206 passed** |
 | End-to-end (Playwright) | **14 passed**, against a live API |
 | Production build | successful |
@@ -258,6 +258,16 @@ depends on the event's true cause, timing and attempt count, with every rate
 swept across a range rather than fixed (see `docs/ARCHITECTURE.md`,
 "Evaluation"). A simulated result measures the agent under those stated
 assumptions, not real-world recovery.
+
+```bash
+cd backend
+python -m app.evaluation.baselines --seeds 30   # B0-B6 on identical events
+```
+
+writes `evaluation_results/baselines.json`: recovered rupees per arm, the
+increment over doing nothing with a bootstrap 95% interval, and McNemar tests.
+Read it with the caveats in `docs/ARCHITECTURE.md`; numbers are not copied
+into this README by hand.
 
 ## Configuration
 

@@ -120,3 +120,9 @@ def test_the_evaluator_is_realistic_by_default():
     assert isinstance(evaluator.executor, MockExecutor)
     assert evaluator.executor.realistic_capture is True
     assert isinstance(evaluator.world, World)
+
+
+@pytest.mark.parametrize("cause", ["checkout_abandoned", "overdue_receivable", "hard_decline"])
+def test_nothing_to_charge_means_no_charge_succeeds(cause):
+    """No instrument (abandoned checkout, B2B invoice) or a refused one."""
+    assert _flat(1.0).success_probability(_event(cause=cause), "scheduled_retry", 86_400) == 0.0

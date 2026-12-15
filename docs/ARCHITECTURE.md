@@ -256,6 +256,24 @@ evidence the advisor sees) carry a Beta(1,1) posterior mean and a 95% Wilson
 interval instead of hiding small samples behind a minimum count, and the A/B
 arms read one evidence snapshot frozen before either runs.
 
+Baselines: `python -m app.evaluation.baselines --seeds 30` scores seven arms on
+identical events in 30 Latin-hypercube worlds and writes
+`evaluation_results/baselines.json` (git-ignored; rerun it, never copy numbers
+by hand). B0 no action (self-cure only), B1 retry at +4 and +8 days, B2 retry
+twice immediately, B3 rules-only policy, B4 random among permitted actions, B5
+the advisor (no live model here, so it equals B3 by construction), B6 an oracle
+over permitted actions. Headline: recovered rupees over B0 with a bootstrap 95%
+interval over seeds, beside recovered ÷ failed rupees; McNemar tests on paired
+per-event outcomes.
+
+What it does not price: B1 and B2 ignore policy, so they charge amounts above
+the automatic cap that policy hands to a person, and nothing here counts the
+cost of a wrong charge, a dispute or a harassed customer, or what a person
+recovers after an escalation. More rupees from a naive arm is therefore not a
+case for removing the caps. Charges are also assumed possible on any event
+except an abandoned checkout, an overdue invoice or a hard decline; the live
+executor refuses an unattended charge without a saved mandate.
+
 ## Persistence
 
 Raw `sqlite3`, no ORM. Both stores open their connection through `app/db.py`:
