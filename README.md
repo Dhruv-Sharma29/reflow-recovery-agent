@@ -2,14 +2,11 @@
 
 **A bounded revenue-recovery agent for failed payments and overdue receivables.**
 
+[![CI](https://github.com/Dhruv-Sharma29/reflow-recovery-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Dhruv-Sharma29/reflow-recovery-agent/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1153%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-940-1c8a5e)
-![frontend](https://img.shields.io/badge/frontend-213-1c8a5e)
-![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
 Reflow detects revenue at risk, decides what to do about it, and — crucially —
 knows when to stop. A deterministic policy engine is the sole authority on
@@ -214,14 +211,9 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1153 unit tests**, last run locally on 2026-12-15:
-
-| Suite | Result |
-| --- | --- |
-| Backend (pytest) | **940 passed**, 2 deselected |
-| Frontend (vitest) | **213 passed** |
-| End-to-end (Playwright) | **14 passed**, against a live API |
-| Production build | successful |
+Test counts are not typed into this file: they go stale the moment a test is
+added. The CI badge above shows whether the backend, frontend, end-to-end and
+Docker checks pass on the latest commit, and each job's log has the counts.
 
 One end-to-end test needs a live backend to render the data it measures, and
 skips rather than passing vacuously when there is none. Start the API first to
