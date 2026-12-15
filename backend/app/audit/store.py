@@ -226,6 +226,11 @@ class AuditLogger:
             self._connection.execute(statement)
         self._connection.commit()
 
+    def ping(self) -> bool:
+        """The connection answers a trivial query (readiness check)."""
+        with self._lock:
+            return self._connection.execute("SELECT 1").fetchone() == (1,)
+
     @property
     def database_url(self) -> str:
         return self._database_url

@@ -214,6 +214,7 @@ escalated for manual handling and never retried automatically.
 | Model text never reaches a customer | Customer messages come from `CUSTOMER_TEMPLATES`; the model's `customer_message` is ignored |
 | A malformed model reply changes nothing | Strict `ExplainerOutput` / `AdvisorOutput` schemas; any violation is a fallback, never repaired |
 | An explanation cannot credit policy with a choice it did not make | The explainer is told who chose; text naming any other action, or a number not in its input, is rejected deterministically |
+| A broken instance is taken out of rotation | `/health/ready` pings both databases, checks the data directory is writable and production secrets are set; 503 otherwise, and Render's health check uses it |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |

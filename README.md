@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1149%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-936-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1153%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-940-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-213-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -49,7 +49,7 @@ a deterministic, policy-grounded fallback.
 
 ## API
 
-`GET /health` is public. All `/api/dashboard/*` routes require an `X-API-Key`
+`GET /health/live` (also `/health`) and `GET /health/ready` are public; readiness returns 503 when a database, the data directory or a production secret is missing. All `/api/dashboard/*` routes require an `X-API-Key`
 header, with access refused if `API_SECRET_KEY` is empty. Only an explicit `ALLOW_UNAUTHENTICATED_DEVELOPMENT=true` together with `ENVIRONMENT=development` permits a local unauthenticated demo.
 
 Keys come in two tiers, because the frontend's key is public:
@@ -137,7 +137,7 @@ not change the metrics, so it is off by default.
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt   # runtime + test tools; the image installs requirements.txt only
 cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
@@ -213,11 +213,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1149 unit tests**, last run locally on 2026-12-15:
+**1153 unit tests**, last run locally on 2026-12-15:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **936 passed**, 2 deselected |
+| Backend (pytest) | **940 passed**, 2 deselected |
 | Frontend (vitest) | **213 passed** |
 | End-to-end (Playwright) | **14 passed**, against a live API |
 | Production build | successful |

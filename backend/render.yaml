@@ -16,7 +16,7 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     plan: free
-    healthCheckPath: /health
+    healthCheckPath: /health/ready
     envVars:
       # Production disables /reset and the scheduler clock override, and the
       # API refuses to boot without API_SECRET_KEY, RAZORPAY_WEBHOOK_SECRET and
