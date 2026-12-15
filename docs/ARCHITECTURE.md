@@ -133,6 +133,11 @@ escalated for manual handling and never retried automatically.
 
 ---
 
+`tests/test_properties.py` checks four of these rows over generated inputs
+(hundreds of seeded cases each): the per-payment cap through the executor and
+through the pipeline, the advisor staying inside policy, and the amount cap.
+Each property fails against the code before these guards existed.
+
 ## Persistence
 
 Raw `sqlite3`, no ORM. Both stores open their connection through `app/db.py`:
