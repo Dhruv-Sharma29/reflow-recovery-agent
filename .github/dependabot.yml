@@ -12,3 +12,10 @@ updates:
   - package-ecosystem: docker
     directory: /backend
     schedule: {interval: weekly}
+    # CI tests on the Python in .python-version. A minor or major move of the
+    # image's Python would ship a version CI never ran, so only patch updates
+    # come from here; moving Python is a deliberate change to .python-version,
+    # CI and the Dockerfile together.
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
