@@ -225,6 +225,30 @@ escalated for manual handling and never retried automatically.
 through the pipeline, the advisor staying inside policy, and the amount cap.
 Each property fails against the code before these guards existed.
 
+## Evaluation
+
+Offline evaluation scores outcomes in a simulated world (`app/evaluation/world.py`)
+that is written apart from the policy. The old simulator was one table whose
+author also wrote the policy, with every policy default given the higher rate,
+and it scored the classifier's guess instead of the real cause.
+
+- Success is drawn from the event's **true cause** (the generator's label), so
+  a misclassification costs money.
+- Each (cause, action) base rate is swept across [0.05, 0.95] by Latin
+  hypercube, one world per seed. No public data gives retry success by cause,
+  so no single table is claimed to be right.
+- A charge for insufficient funds or a limit only works as time passes
+  (half-life swept across 2–48h); customer actions are unaffected by timing.
+- Each further attempt decays (0.5–0.95×); an event left alone may self-cure
+  (0–30%).
+- Hard rules: a charge on a hard decline never succeeds, and an unattended
+  debit above ₹15,000 fails.
+- Draws are keyed on (world, event, action, delay hour), so every arm faces the
+  same luck on the same event.
+
+The `Evaluator` uses realistic capture against a world by default, and its
+safety check uses the policy's own limits instead of looser hard-coded ones.
+
 ## Persistence
 
 Raw `sqlite3`, no ORM. Both stores open their connection through `app/db.py`:

@@ -91,6 +91,7 @@ class SimulatedPaymentExecutor(RecoveryExecutor):
         simulate_failure_message: str = "Simulated downstream failure",
         state_store=None,
         realistic_capture: bool = False,
+        world=None,
     ) -> None:
         super().__init__(state_store=state_store)
         self.simulate_failure = simulate_failure
@@ -98,6 +99,9 @@ class SimulatedPaymentExecutor(RecoveryExecutor):
         # for unit tests but reports an unbelievable 100% recovery rate.
         # The demo pipelines enable it.
         self.realistic_capture = realistic_capture
+        # An app.evaluation.world.World: when set, outcomes come from it (the
+        # event's true cause, timing, attempt decay) instead of the table.
+        self.world = world
         self.simulate_failure_message = simulate_failure_message
         self.execution_log: list[dict] = []
 
@@ -140,6 +144,21 @@ class SimulatedPaymentExecutor(RecoveryExecutor):
                 error=self.simulate_failure_message,
                 payment_status="failed",
                 amount_recovered=0,
+            )
+
+        if self.world is not None:
+            if not self.world.recovers(
+                payment_event, action, policy_decision.cooldown_seconds
+            ):
+                return ExecOutcome(
+                    success=False,
+                    error=f"Simulated capture did not succeed for {action}",
+                    payment_status="failed",
+                    amount_recovered=0,
+                )
+            return ExecOutcome(
+                success=True, error=None, payment_status="captured",
+                amount_recovered=payment_event.amount,
             )
 
         # Whether the capture lands depends on the cause and the action

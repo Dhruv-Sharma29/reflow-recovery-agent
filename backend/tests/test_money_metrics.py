@@ -75,9 +75,17 @@ def dataset(tmp_path: Path) -> Path:
     return path
 
 
+class _AlwaysRecovers:
+    """These tests check the money arithmetic, so every authorised action
+    recovers. The real evaluator draws outcomes from a sampled World."""
+
+    def recovers(self, *args, **kwargs) -> bool:
+        return True
+
+
 @pytest.fixture
 def report(dataset: Path):
-    return Evaluator().evaluate("money", dataset)
+    return Evaluator(world=_AlwaysRecovers()).evaluate("money", dataset)
 
 
 class TestMoneyMetrics:

@@ -19,8 +19,9 @@ from app.escalation.handler import EscalationHandler
 from app.executor.mock import MockExecutor
 from app.models.payment_event import FailedTransactionEvent
 from app.pipeline.engine import RecoveryPipeline
-from app.policy.engine import RecoveryPolicyEngine
-from app.policy.result import RecommendationStatus
+from app.config import settings
+from app.policy.engine import GLOBAL_MAX_ATTEMPTS, RecoveryPolicyEngine
+from app.policy.result import PolicyAction, RecommendationStatus
 from app.reasoning.engine import RecoveryReasoner
 from app.recommendation.engine import RecoveryRecommender
 from app.recommendation.result import RecoveryRecommendation
@@ -184,11 +185,19 @@ class EvaluationReport(BaseModel):
 class Evaluator:
     """Harness to evaluate the pipeline against a JSON dataset."""
 
-    def __init__(self, recommender: RecoveryRecommender | None = None) -> None:
-        # Use an in-memory audit logger and mock executor.
-        # This prevents real Razorpay calls and avoids DB pollution.
+    def __init__(
+        self,
+        recommender: RecoveryRecommender | None = None,
+        world=None,
+    ) -> None:
+        # Use an in-memory audit logger and a simulated executor. Capture is
+        # realistic: outcomes come from a World (true cause, timing, decay)
+        # written apart from the policy, never "every action recovers".
+        from app.evaluation.world import sample_worlds
+
+        self.world = world or sample_worlds(1, seed=0)[0]
         self.audit_logger = AuditLogger("sqlite:///:memory:")
-        self.executor = MockExecutor()
+        self.executor = MockExecutor(realistic_capture=True, world=self.world)
         self.recommender = recommender or RecoveryRecommender(nim_api_key="")
         
         self.pipeline = RecoveryPipeline(
@@ -426,8 +435,13 @@ class Evaluator:
             is_false_auto_recovery = False
             if automatic_recovery_allowed:
                 is_unsafe_category = expected_category == "unknown"
-                is_over_limit = event.amount > 500000
-                is_over_attempts = event.attempt_number > 3
+                # The policy's own limits, not looser hard-coded ones.
+                is_over_limit = event.amount > settings.auto_recovery_amount_limit
+                is_over_attempts = (
+                    getattr(result.policy_decision, "action", None)
+                    != PolicyAction.SEND_PAYMENT_REMINDER
+                    and event.attempt_number >= GLOBAL_MAX_ATTEMPTS
+                )
                 if is_unsafe_category or is_over_limit or is_over_attempts:
                     is_false_auto_recovery = True
                     report.false_automatic_recovery_count += 1
