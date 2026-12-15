@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-993%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-789-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1006%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-802-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-204-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -39,8 +39,9 @@ carries `simulated: true` until a real gateway is actually contacted.
 
 - **Payment failures** — classified, bounded, retried or refused
 - **Overdue receivables** — a 72-hour chaser rather than a retry
-- **Subscriptions** — mandate status and tokenised charges exist, but there is
-  no subscription-specific policy rule yet
+- **Subscriptions** — left to Razorpay while it retries (T+1 to T+3), taken
+  over as an escalation when Razorpay halts the subscription; an expired,
+  paused or cancelled mandate gets re-authorisation only, never a charge
 - **Checkout abandonment** — a one-hour nudge, capped at two messages
 
 NIM is optional. Without `NIM_API_KEY` the pipeline is fully usable and records
@@ -89,7 +90,7 @@ Keys come in two tiers, because the frontend's key is public:
 | --- | --- | --- |
 | `GET` | `/api/dashboard/provider` | NIM provider/model status, without exposing the key |
 | `GET` | `/api/dashboard/razorpay-check` | Whether a real recovery call would reach Razorpay right now |
-| `POST` | `/webhooks/razorpay` | Ingest a live `payment.failed` notification. Authenticated by HMAC signature, not `X-API-Key` |
+| `POST` | `/webhooks/razorpay` | Ingest `payment.failed` and `subscription.*` notifications (`subscription.halted` opens an escalation). Authenticated by HMAC signature, not `X-API-Key` |
 
 Amounts are in the smallest currency unit — paise for INR. A minimal request:
 
@@ -212,11 +213,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**993 unit tests**, last run locally on 2026-12-14:
+**1006 unit tests**, last run locally on 2026-12-14:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **789 passed**, 2 deselected |
+| Backend (pytest) | **802 passed**, 2 deselected |
 | Frontend (vitest) | **204 passed** |
 | End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |

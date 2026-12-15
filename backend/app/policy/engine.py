@@ -35,7 +35,12 @@ from typing import Any
 
 from app.config import settings
 from app.classifier.result import ClassificationResult
-from app.models.payment_event import FailedTransactionEvent, FailureCategory
+from app.models.payment_event import (
+    FailedTransactionEvent,
+    FailureCategory,
+    MandateStatus,
+    TransactionType,
+)
 from app.policy.result import (
     CHARGE_ACTIONS,
     EscalationReason,
@@ -224,6 +229,11 @@ if _over_cap:
     )
 
 
+_INACTIVE_MANDATES = frozenset(
+    {MandateStatus.EXPIRED, MandateStatus.PAUSED, MandateStatus.CANCELLED}
+)
+
+
 # ---------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------
@@ -319,6 +329,48 @@ class RecoveryPolicyEngine:
             )
 
         cat_policy = _CATEGORY_POLICIES[category]
+
+        # --- Razorpay Subscriptions is already retrying ---
+        # It retries a failed card or UPI charge on T+1, T+2 and T+3, emails
+        # the customer a link to change method, and halts the subscription
+        # when retries run out (subscription.halted). Acting here would add
+        # charges and messages on top of Razorpay's own.
+        if (
+            payment_event.type == TransactionType.SUBSCRIPTION
+            and payment_event.razorpay is not None
+            and payment_event.razorpay.invoice_id
+        ):
+            return PolicyDecision(
+                action=PolicyAction.NO_ACTION,
+                automatic_recovery_allowed=False,
+                reason=(
+                    "Razorpay Subscriptions is retrying this charge and contacting "
+                    "the customer itself; Reflow acts only if the subscription halts"
+                ),
+                rule_id="policy.subscription.razorpay_retrying",
+                failure_category=category,
+                escalation_required=False,
+                escalation_reason=None,
+                max_retries_for_category=0,
+                current_attempt=attempt,
+                amount=amount,
+                amount_limit=self._amount_limit,
+            )
+
+        # --- An inactive mandate cannot be charged; only re-authorised ---
+        if payment_event.mandate_status in _INACTIVE_MANDATES and category not in (
+            FailureCategory.UNKNOWN,
+        ):
+            cat_policy = _CategoryPolicy(
+                category=category,
+                action=PolicyAction.TRIGGER_REAUTHORIZATION,
+                max_retries=1,
+                rule_id="policy.mandate_inactive.reauthorize",
+                reason_template=(
+                    "Mandate is not active: ask the customer to re-authorise; "
+                    "no charge is attempted (attempt {attempt}/{max_retries})"
+                ),
+            )
 
         # --- Global stopping rule: amount cap ---
         if amount <= 0 or amount > self._amount_limit:

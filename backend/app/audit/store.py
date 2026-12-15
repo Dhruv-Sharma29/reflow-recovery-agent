@@ -31,7 +31,7 @@ from app.db import connect, resolve_sqlite_path
 from app.escalation.result import EscalationResult, EscalationStatus
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
-from app.policy.result import PolicyDecision
+from app.policy.result import PolicyAction, PolicyDecision
 from app.recommendation.result import ApprovedPaymentHistory, RecoveryRecommendation
 from app.reasoning.result import ReasoningResult
 
@@ -182,6 +182,13 @@ def derive_outcome(
         return AuditOutcome.EXECUTION_FAILED
     if execution is not None and execution.status == ExecutionStatus.SUCCESS and execution.executed:
         return AuditOutcome.RECOVERED
+    if (
+        policy_decision is not None
+        and policy_decision.action == PolicyAction.NO_ACTION
+        and not policy_decision.escalation_required
+    ):
+        # Left to Razorpay's own retries: nothing was denied.
+        return AuditOutcome.RECORDED
     if policy_decision is not None and not policy_decision.automatic_recovery_allowed:
         return AuditOutcome.DENIED
     return AuditOutcome.RECORDED
@@ -560,6 +567,11 @@ class AuditLogger:
         customer_ref = None
         transaction_type = None
         mandate_status = None
+        if payment_event is None and escalation is not None:
+            # An escalation with no payment behind it, e.g. a halted
+            # subscription: name it by the ids the escalation carries.
+            event_id = escalation.event_id
+            payment_id = escalation.payment_id
         if isinstance(payment_event, FailedTransactionEvent):
             event_id = payment_event.event_id
             payment_id = payment_event.razorpay_payment_id

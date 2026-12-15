@@ -102,6 +102,18 @@ Four causes offer the advisor a genuine choice. Everywhere else policy is
 decisive and there is nothing to decide — which is why the A/B reports its
 opportunity ceiling alongside its result.
 
+Two rules sit in front of the table:
+
+- **Razorpay Subscriptions owns its retries.** A failed subscription charge
+  (type `subscription` with a Razorpay `invoice_id`) gets `no_action`, no
+  escalation, audit outcome `recorded`. Razorpay retries cards and UPI on
+  T+1, T+2 and T+3 and emails the customer; `subscription.halted` is the
+  hand-over, and opens an escalation in the audit log. `subscription.pending`,
+  `activated` and `charged` are acknowledged without action.
+- **An inactive mandate is never charged.** With `mandate_status` expired,
+  paused or cancelled, the only permitted action is `trigger_reauthorization`,
+  once; a second attempt escalates.
+
 Above these sit a global attempt cap (at most 2 automated executions per
 payment, counted by the server, never taken from the request) and an amount limit
 (`AUTO_RECOVERY_AMOUNT_LIMIT`, default ₹5,000). Anything above the cap is
@@ -136,6 +148,8 @@ escalated for manual handling and never retried automatically.
 | The audit log holds no raw customer id | `customer_ref` is HMAC-SHA256 of the id under `AUDIT_HMAC_KEY` (domain-separated from the chain), so it groups repeats but cannot be reversed by hashing every id |
 | A failure does not expose internals | 500 responses and the stream's error frame carry a reference id; the exception is logged under that id, never returned |
 | A hard decline is never retried on the same instrument | `hard_decline` permits only `switch_payment_method` or `trigger_reauthorization`; `test_razorpay_reasons.py` checks every mapped reason |
+| Reflow does not retry on top of Razorpay Subscriptions | A subscription invoice failure gets `no_action` until `subscription.halted`; checked end to end through the webhook |
+| An inactive mandate is never charged | Expired, paused or cancelled mandates permit `trigger_reauthorization` only |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |
@@ -172,6 +186,13 @@ for the mock-executor demo only.
 
 ### Known gaps
 
+- **No 72-hour follow-up on a re-authorisation request.** The plan's "no
+  response in 72h → escalate" timer is not built.
+- **Merchant-run eMandate debits** (no Razorpay invoice) are not held until the
+  previous debit's final status is known.
+- **Whether a failed subscription charge also fires `payment.failed`** is not
+  stated in Razorpay's subscription docs; both paths are handled, untested
+  against live traffic.
 - **Dropping the newest audit records is not detected.** The chain proves
   each record follows the one before it, so cutting rows off the end leaves a
   valid shorter chain. Catching that needs the latest hash stored somewhere the

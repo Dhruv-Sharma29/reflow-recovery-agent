@@ -98,6 +98,25 @@ def _method(raw: str | None) -> PaymentMethod:
         return PaymentMethod.CARD
 
 
+def subscription_event(raw_body: bytes) -> tuple[str, dict[str, Any]] | None:
+    """``(event name, subscription entity)`` for a subscription.* webhook.
+
+    Razorpay puts the entity at payload.subscription.entity for all ten
+    subscription events. None for any other event.
+    """
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError as exc:
+        raise WebhookRejected(f"Body is not valid JSON: {exc}") from exc
+    event_name = str(payload.get("event") or "")
+    if not event_name.startswith("subscription."):
+        return None
+    entity = ((payload.get("payload") or {}).get("subscription") or {}).get("entity")
+    if not isinstance(entity, dict) or not entity.get("id"):
+        raise WebhookRejected(f"{event_name} payload carried no subscription id")
+    return event_name, entity
+
+
 def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
     """Build a pipeline event, or return None when there is nothing to do.
 
@@ -195,6 +214,7 @@ def _build_event(entity, notes, payment_id, error, timestamp) -> FailedTransacti
             token_id=entity.get("token_id"),
             email=entity.get("email"),
             contact=entity.get("contact"),
+            invoice_id=entity.get("invoice_id") or None,
         ),
         timestamp=timestamp,
     )

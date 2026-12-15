@@ -237,11 +237,12 @@ export default function ManualEntry({ disabled, onSubmit }: ManualEntryProps) {
             <option value="active">Active</option>
             <option value="expired">Expired</option>
             <option value="paused">Paused</option>
+            <option value="cancelled">Cancelled</option>
           </select>
           <span className="form-hint">
             {txnType === "one_time"
               ? "Only applies to subscriptions"
-              : "Expired or paused needs re-authorization"}
+              : "Expired, paused or cancelled: re-authorisation only, never a charge"}
           </span>
         </div>
       </div>

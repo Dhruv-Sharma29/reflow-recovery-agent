@@ -68,6 +68,7 @@ class MandateStatus(str, Enum):
     ACTIVE = "active"
     EXPIRED = "expired"
     PAUSED = "paused"
+    CANCELLED = "cancelled"
 
 
 class RazorpayContext(BaseModel):
@@ -94,6 +95,13 @@ class RazorpayContext(BaseModel):
     )
     email: Optional[Email] = Field(
         default=None, description="Where a payment link may be sent."
+    )
+    invoice_id: Optional[Identifier] = Field(
+        default=None,
+        description=(
+            "Razorpay invoice (inv_...). Subscriptions charge through invoices, "
+            "so its presence means Razorpay Subscriptions owns the retries."
+        ),
     )
     contact: Optional[Phone] = Field(
         default=None, description="Phone number a payment link may be sent to."
