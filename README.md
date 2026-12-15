@@ -219,7 +219,7 @@ npx playwright test          # contrast and layout, needs the dev server
 | --- | --- |
 | Backend (pytest) | **871 passed**, 2 deselected |
 | Frontend (vitest) | **206 passed** |
-| End-to-end (Playwright) | **14**, not re-run since the UI redesign |
+| End-to-end (Playwright) | **14 passed**, against a live API |
 | Production build | successful |
 
 One end-to-end test needs a live backend to render the data it measures, and
