@@ -109,11 +109,7 @@ class RazorpayContext(BaseModel):
 
 
 class FailedTransactionEvent(BaseModel):
-    """A single failed payment transaction event.
-
-    Matches the input schema defined in Section 4.1 of the
-    recovery-agent-implementation-plan.
-    """
+    """A single failed payment transaction event, in Razorpay's error shape."""
 
     # An unknown field is a client bug or a probe; either way, say so.
     model_config = ConfigDict(extra="forbid")
