@@ -1,81 +1,36 @@
-# Reflow
+# Reflow: notes for coding agents
 
-Failed-payment & subscription recovery agent.
+Read [docs/README.md](docs/README.md) before changing architecture. The design record is the
+numbered docs in `docs/`; [docs/01-architecture.md](docs/01-architecture.md) has the request path
+and [docs/03-safety-properties.md](docs/03-safety-properties.md) what enforces each guarantee.
 
-## Source of Truth
+## The model boundary
 
-The primary specification is:
+The deterministic policy engine (`backend/app/policy/`) is the sole authority on whether money
+moves. Nemotron (NVIDIA NIM) may choose between actions policy has already permitted, and move a
+delay inside the window policy publishes. It must never:
 
-recovery-agent-implementation-plan.md
-
-Read it before making architectural changes.
-
-## Architecture
-
-The system contains:
-
-1. Ingestion
-2. Rules-first failure classification
-3. Bounded decision policy
-4. Nemotron reasoning/explanation (via NVIDIA NIM)
-5. Action executor
-6. Escalation handler
-7. Append-only audit log
-8. React dashboard
-
-## AI Boundary
-
-The deterministic policy engine decides the recovery action.
-
-Nemotron only explains the decision.
-
-Nemotron must NEVER:
-- authorize a payment action
-- bypass a policy
-- increase retry count
-- bypass cooldown
-- bypass amount cap
-- suppress escalation
+- authorise a payment action, or add one policy did not permit
+- raise a retry count, an amount cap or a rolling cap
+- shorten or skip a cooldown, including the 24-hour mandate notice
+- suppress or overturn an escalation
+- write text a customer reads (customer copy comes from approved templates)
 
 ## Safety
 
-Unknown failures must not auto-recover.
-
-All stops and escalations must be logged.
-
-All automated actions must respect policy limits.
-
-## Golden Path
-
-The primary live demo is:
-
-insufficient funds
-→ classification
-→ policy decision
-→ Nemotron explanation
-→ bounded retry
-→ Razorpay test mode
-→ audit log
-→ dashboard
+- Unknown failures never auto-recover; they escalate.
+- Every stop and escalation is written to the audit log.
+- Every automated action stays inside policy limits, re-checked in the executor.
+- A rule taken from RBI, NPCI or Razorpay cites its source; anything else is a product value
+  ([docs/02-policy-and-rules.md](docs/02-policy-and-rules.md)).
 
 ## Testing
 
-Every policy rule requires unit tests.
-
-Stopping rules require explicit tests.
-
-Failure paths are as important as success paths.
+- Every policy rule and every stopping rule has a test.
+- Failure paths matter as much as success paths.
+- No hand-typed numbers in the docs: `docs/PITCH.md` is generated and drift-tested.
 
 ## Git
 
-Never directly modify main.
-
-Use feature branches.
-
-## Scope
-
-Golden path first.
-
-Do not build stretch features before the golden path works.
-
-Never commit secrets.
+- Never commit to `main` directly; use a feature branch and a pull request.
+- Never commit secrets. `.env` files are ignored; `backend/.env.example` documents every setting.
