@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Annotated, Any
 
 import httpx
@@ -229,11 +230,47 @@ def _build_fallback(
     )
 
 
+# Recovery actions an explanation could misattribute. NO_ACTION and ESCALATE
+# are left out: "no action" is ordinary English.
+_NAMEABLE_ACTIONS = tuple(
+    a for a in PolicyAction if a not in (PolicyAction.NO_ACTION, PolicyAction.ESCALATE)
+)
+
+
+def _unfaithful(
+    output: "ExplainerOutput", allowed: set[PolicyAction], user_prompt: str
+) -> str | None:
+    """Why the explanation misstates its inputs, or None if it does not.
+
+    Deterministic, because a model's account of its own reasoning is not
+    evidence: the text may name only the action that will run or policy's
+    default, and only numbers that were in the prompt.
+    """
+    text = " ".join(
+        part or ""
+        for part in (
+            output.recommendation, output.explanation,
+            output.root_cause_plain, output.why_appropriate, output.escalation_summary,
+        )
+    ).lower()
+    for action in _NAMEABLE_ACTIONS:
+        if action in allowed:
+            continue
+        if action.value in text or action.value.replace("_", " ") in text:
+            return f"names '{action.value}', which is not the chosen action"
+    for number in re.findall(r"\d+(?:\.\d+)?", text):
+        if number not in user_prompt:
+            return f"states the number {number}, which is not in its input"
+    return None
+
+
 def _parse_nim_response(
     raw_body: dict[str, Any],
     policy_decision: PolicyDecision,
     model_id: str,
     classification: ClassificationResult | None = None,
+    user_prompt: str | None = None,
+    allowed_actions: set[PolicyAction] | None = None,
 ) -> ReasoningResult:
     """Parse the NIM chat completion response into a ReasoningResult.
 
@@ -285,6 +322,20 @@ def _parse_nim_response(
             classification=classification,
             fallback_reason=FallbackReason.INVALID_JSON_RESPONSE,
         )
+
+    if user_prompt is not None:
+        problem = _unfaithful(
+            output, allowed_actions or {policy_decision.action}, user_prompt
+        )
+        if problem:
+            logger.warning("Explainer output rejected: it %s", problem)
+            return _build_fallback(
+                policy_decision,
+                model_id,
+                f"Explanation rejected: it {problem}",
+                classification=classification,
+                fallback_reason=FallbackReason.INVALID_MODEL_RESPONSE,
+            )
 
     # SAFETY: The reasoning layer MUST NOT upgrade a policy denial to allowed.
     # policy_action_allowed is ALWAYS copied from the policy engine. Text is
@@ -504,8 +555,17 @@ class RecoveryReasoner:
                 fallback_reason=FallbackReason.TRUNCATED,
             )
 
+        allowed = {policy_decision.action}
+        default = (choice or {}).get("policy_default_action")
+        if default:
+            allowed.add(PolicyAction(default))
         result = _parse_nim_response(
-            raw_body, policy_decision, self._model, classification=classification
+            raw_body,
+            policy_decision,
+            self._model,
+            classification=classification,
+            user_prompt=user_prompt,
+            allowed_actions=allowed,
         )
 
         if result.success:

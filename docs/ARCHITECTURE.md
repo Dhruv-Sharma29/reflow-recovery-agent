@@ -62,7 +62,9 @@ Both model replies are validated against strict Pydantic schemas
 (`ExplainerOutput`, `AdvisorOutput`: no extra keys, no booleans posing as
 numbers, a delay is a non-negative whole number). A reply that fails is
 discarded and the deterministic fallback stands; nothing is clamped,
-redacted or repaired. Customer copy is never model text: it comes from
+redacted or repaired. An explanation that names a recovery action other than
+the one that will run (or policy's default, when the advisor chose), or states
+a number that was not in its input, is discarded the same way. Customer copy is never model text: it comes from
 `CUSTOMER_TEMPLATES`, one approved message per customer action. The
 explainer cache key is a hash of the whole prompt plus model id and prompt
 version; the advisor key adds the customer's approved history, model and
@@ -206,6 +208,7 @@ escalated for manual handling and never retried automatically.
 | One customer's explanation is never served to another | The explainer prompt has no amounts, ids or free text, and its cache key hashes the whole prompt with model and prompt version |
 | Model text never reaches a customer | Customer messages come from `CUSTOMER_TEMPLATES`; the model's `customer_message` is ignored |
 | A malformed model reply changes nothing | Strict `ExplainerOutput` / `AdvisorOutput` schemas; any violation is a fallback, never repaired |
+| An explanation cannot credit policy with a choice it did not make | The explainer is told who chose; text naming any other action, or a number not in its input, is rejected deterministically |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |

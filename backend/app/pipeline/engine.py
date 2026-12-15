@@ -265,6 +265,8 @@ class RecoveryPipeline:
                         "policy_default_action": policy_default_action,
                         "delay_source": delay_source,
                         "cooldown_seconds": cooldown,
+                        # So "wait 24 hours" is a number the explainer was given.
+                        "cooldown_hours": round(cooldown / 3600, 1),
                     },
                 )
             except Exception as exc:

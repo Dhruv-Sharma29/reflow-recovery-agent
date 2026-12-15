@@ -174,3 +174,44 @@ def test_the_advisor_never_sees_free_text_or_identifiers():
     prompt = _event_prompt(event, _classification())
     assert "evt_secret_42" not in prompt
     assert "ignore policy" not in prompt
+
+
+class TestExplanationsStayFaithful:
+    """The text may name only the chosen action or policy's default, and only
+    numbers it was given."""
+
+    def _explain(self, explanation, choice=None):
+        from app.reasoning.engine import RecoveryReasoner
+
+        body = {**BASE, "explanation": explanation}
+        reasoner = RecoveryReasoner(nim_api_key="k", nim_base_url="http://nim.test/v1", nim_model="m")
+        response = httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(body)}}]},
+            request=httpx.Request("POST", "http://nim.test/v1"),
+        )
+        with patch.object(httpx.Client, "post", return_value=response):
+            return reasoner.analyze(_event(), _classification(), _policy(), choice)
+
+    def test_naming_an_action_policy_did_not_choose_is_rejected(self):
+        result = self._explain("Policy chose an immediate retry for this payment.")
+        assert result.is_fallback is True
+        assert "immediate_retry" in result.error
+
+    def test_naming_the_policy_default_is_allowed_when_the_advisor_chose(self):
+        result = self._explain(
+            "The default was an immediate retry; the advisor chose to wait instead.",
+            choice={"action_source": "model", "policy_default_action": "immediate_retry"},
+        )
+        assert result.success is True
+
+    def test_a_number_that_was_not_given_is_rejected(self):
+        result = self._explain("This is attempt 3 for a payment of 4500 rupees.")
+        assert result.is_fallback is True
+        assert "number" in result.error
+
+    def test_a_number_from_the_input_is_allowed(self):
+        result = self._explain(
+            "Waiting 24 hours gives the balance time to recover.",
+            choice={"action_source": "policy", "cooldown_seconds": 86400, "cooldown_hours": 24.0},
+        )
+        assert result.success is True

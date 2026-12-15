@@ -141,11 +141,13 @@ def reasoner() -> RecoveryReasoner:
 
 
 def _mock_nim_success(
-    recommendation: str = "Retry the payment after a 24h cooldown period",
+    # Faithful to its input: the explainer is given no attempt numbers or
+    # amounts, so a reply that states them is rejected (test_llm_wiring.py).
+    recommendation: str = "Retry the payment after the cooldown period",
     explanation: str = (
         "The payment failed because the customer's account had insufficient "
-        "funds. This is within the permitted retry limit (attempt 1 of 2) "
-        "and below the automatic-recovery threshold."
+        "funds. This is within the permitted retry limit and below the "
+        "automatic-recovery threshold."
     ),
     confidence: float = 0.92,
 ) -> dict[str, Any]:
