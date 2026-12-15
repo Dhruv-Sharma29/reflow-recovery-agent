@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
-from unittest.mock import MagicMock, patch
 
 import pytest
 

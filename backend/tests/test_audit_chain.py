@@ -20,7 +20,6 @@ from app.persistence.store import RecoveryStateStore
 from app.pipeline.engine import RecoveryPipeline
 from app.policy.engine import RecoveryPolicyEngine
 from app.reasoning.engine import RecoveryReasoner
-from app.scheduler import run_due_jobs
 
 T0 = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
 

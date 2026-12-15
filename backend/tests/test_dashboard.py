@@ -214,8 +214,6 @@ class TestDashboardProcess:
         _pipeline = get_services().pipeline
         from app.pipeline.engine import RecoveryPipeline
 
-        original = RecoveryPipeline.process
-
         def exploding_process(self, event):
             raise RuntimeError("Catastrophic pipeline failure")
 

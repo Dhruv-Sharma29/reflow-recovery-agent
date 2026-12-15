@@ -20,7 +20,6 @@ import httpx
 import pytest
 
 from app.config import settings
-from app.executor.base import ExecOutcome
 from app.executor.result import ExecutionStatus
 from app.models.payment_event import (
     FailedTransactionEvent,

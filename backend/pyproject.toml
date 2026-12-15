@@ -1,0 +1,22 @@
+[project]
+name = "reflow-backend"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# The classic baseline: pyflakes (unused and undefined names, shadowing) and
+# pycodestyle's real errors. Style rules are left out on purpose.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test modules import app code after setting up settings.
+"tests/*" = ["E402"]
+"conftest.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = false

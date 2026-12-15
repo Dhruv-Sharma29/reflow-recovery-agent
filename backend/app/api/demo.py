@@ -2,68 +2,24 @@
 
 from __future__ import annotations
 
-import itertools
 import json
 import logging
 import queue
-import random
 import threading
-import uuid
 from concurrent.futures import ThreadPoolExecutor
-from collections.abc import AsyncIterator, Callable, Iterator
-from datetime import datetime, timedelta, timezone
+from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, Depends
+from fastapi import APIRouter, Query, Request, Depends
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import ValidationError
-from app.dashboard_models import DashboardResponse, AuditLogResponse, _pipeline_to_response
 
-from app.config import settings
-from app.errors import reference
 
-from app.audit.result import AuditOutcome, AuditRecord
-from app.audit.store import AuditLogger
-from app.classifier.engine import FailureClassifier
-from app.escalation.handler import EscalationHandler
-from app.escalation.result import (
-    EscalationResult,
-    EscalationSeverity,
-    EscalationStatus,
-    EscalationTrigger,
-)
-from app.executor.mock import MockExecutor
-from app.models.payment_event import FailedTransactionEvent
-from app.evaluation.harness import classify_funnel_stage
-from app.ingestion.generator import generate_dataset
-from app.outreach import SimulatedOutreachDispatcher
-from app.persistence.store import RecoveryStateStore
-from app.scheduler import run_due_jobs
-from app.pipeline.engine import RecoveryPipeline
-from app.razorpay.health import check_credentials
-from app.razorpay.webhook import (
-    NeedsPerson,
-    WebhookRejected,
-    parse_failed_payment,
-    subscription_event,
-    verify_signature,
-)
-from app.recommendation.engine import RecoveryRecommender
-from app.pipeline.result import PipelineResult
-from app.policy.engine import RecoveryPolicyEngine
-from app.reasoning.engine import RecoveryReasoner
 
-from app.auth import (
-    get_api_key,
-    require_operator,
-    require_operator_for_live_execution,
-)
 from app.ratelimit import (
     acquire_batch_slot,
     batch_limit,
     release_batch_slot,
-    single_event_limit,
 )
 
 from app.api.batch import _execute_batch
@@ -296,11 +252,7 @@ def run_ab(
             - control["total_recovered_amount"],
             "recovery_rate_of_recoverable": treatment["recovery_rate_of_recoverable"]
             - control["recovery_rate_of_recoverable"],
-            "median_seconds_to_recovery": (
-                None
-                if _median(control) is None or _median(treatment) is None
-                else _median(treatment) - _median(control)
-            ),
+            "median_seconds_to_recovery": _difference(_median(treatment), _median(control)),
         },
         # Conclusive means the comparison could actually run, not that the
         # advisor changed something. A model that answered, had real choices
@@ -314,6 +266,10 @@ def run_ab(
         "advisor": treatment["advisor"],
         "note": _ab_note(choices, count, treatment["advisor"]),
     }
+
+
+def _difference(a: int | None, b: int | None) -> int | None:
+    return None if a is None or b is None else a - b
 
 
 def _ab_note(choices: int, count: int, advisor: dict[str, Any]) -> str:

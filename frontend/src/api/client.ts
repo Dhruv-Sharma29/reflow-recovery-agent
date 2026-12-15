@@ -216,12 +216,12 @@ const STREAM_INACTIVITY_MS = 60_000;
  * second, different batch.
  */
 export class BatchStreamError extends Error {
-  constructor(
-    message: string,
-    readonly started: boolean,
-  ) {
+  readonly started: boolean;
+
+  constructor(message: string, started: boolean) {
     super(message);
     this.name = "BatchStreamError";
+    this.started = started;
   }
 }
 

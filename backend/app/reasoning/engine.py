@@ -416,8 +416,8 @@ class RecoveryReasoner:
     def analyze(
         self,
         payment_event: FailedTransactionEvent,
-        classification: ClassificationResult,
-        policy_decision: PolicyDecision,
+        classification: ClassificationResult | None,
+        policy_decision: PolicyDecision | None,
         choice: dict[str, Any] | None = None,
     ) -> ReasoningResult:
         """Produce a structured reasoning explanation for a recovery decision.
@@ -453,6 +453,13 @@ class RecoveryReasoner:
                 fallback_reason=FallbackReason.POLICY_DECISION_MISSING,
             )
 
+        if classification is None:
+            return _build_fallback(
+                policy_decision,
+                self._model,
+                "Classification is missing; there is nothing to explain",
+                fallback_reason=FallbackReason.INVALID_MODEL_RESPONSE,
+            )
         user_prompt = _build_user_prompt(
             payment_event, classification, policy_decision, choice
         )

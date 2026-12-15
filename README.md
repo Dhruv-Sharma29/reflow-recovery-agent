@@ -232,6 +232,18 @@ persistence and redaction, **audit chain tamper detection**, API validation and
 authentication, webhook signature verification, pipeline integration, dashboard
 rendering, and evaluation metrics.
 
+CI (`.github/workflows/ci.yml`) runs, on every push: ruff and mypy on the
+backend, pytest with a 90% coverage gate, `pip-audit` and `npm audit`, the
+frontend tests and production build, the Playwright suite against a live API,
+and a Docker build that must start and must not contain pytest. To run the
+backend checks locally:
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+ruff check . && mypy app && python -m pytest -q --cov=app --cov-fail-under=90
+```
+
 ## Demo and evaluation
 
 ```bash

@@ -39,7 +39,7 @@ from app.classifier.engine import FailureClassifier
 from app.evaluation.world import World, sample_worlds
 from app.models.payment_event import FailedTransactionEvent
 from app.policy.engine import MAX_AUTOMATED_EXECUTIONS, RecoveryPolicyEngine
-from app.policy.result import PolicyAction
+from app.policy.result import PolicyAction, PolicyDecision
 
 ARMS = ("B0", "B1", "B2", "B3", "B4", "B5", "B6")
 DAY = 86_400
@@ -64,7 +64,7 @@ def _attempt(event: FailedTransactionEvent, step: int) -> FailedTransactionEvent
 
 
 def _policy_steps(
-    event: FailedTransactionEvent, choose: Callable[[object, int], str]
+    event: FailedTransactionEvent, choose: Callable[[PolicyDecision, int], str]
 ) -> list[Step]:
     """Steps a policy-bound arm takes: re-evaluate before each one."""
     steps: list[Step] = []

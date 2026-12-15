@@ -597,6 +597,7 @@ class RecoveryPipeline:
         No money moves here. The scheduler worker executes the job once the
         cooldown has elapsed.
         """
+        assert self.state_store is not None  # only called when deferring
         eligible_at = run_at or now + timedelta(seconds=cooldown_seconds)
         if is_upi_mandate_charge(payment_event, policy_decision.action):
             # NPCI: UPI AutoPay executes outside peak hours only.

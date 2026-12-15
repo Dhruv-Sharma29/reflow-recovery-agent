@@ -70,8 +70,8 @@ class ExecOutcome:
     def coerce(cls, raw: "ExecOutcome | tuple[bool, str | None]") -> "ExecOutcome":
         if isinstance(raw, cls):
             return raw
-        success, error = raw
-        return cls(success=success, error=error)
+        assert isinstance(raw, tuple)
+        return cls(success=raw[0], error=raw[1])
 
 
 # Policy actions that should NEVER trigger automated execution.

@@ -19,7 +19,6 @@ import logging
 
 import hashlib
 
-from app.classifier.result import FailureCategory
 from app.executor.base import ExecOutcome, RecoveryExecutor
 from app.models.payment_event import FailedTransactionEvent
 from app.policy.result import PolicyDecision

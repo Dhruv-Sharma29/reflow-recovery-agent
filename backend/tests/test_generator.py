@@ -20,12 +20,10 @@ from pathlib import Path
 import pytest
 
 from app.ingestion.generator import (
-    DEFAULT_SEED,
     TOTAL_EVENTS,
     generate_and_write,
     generate_dataset,
     split_dataset,
-    write_dataset,
 )
 from app.models.payment_event import (
     FailedTransactionEvent,

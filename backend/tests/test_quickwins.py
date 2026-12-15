@@ -13,7 +13,6 @@ from tests import authed_client
 
 from app.audit.store import AuditLogger
 from app.classifier.engine import FailureClassifier
-from app.classifier.result import ClassificationResult, ClassificationCertainty
 from app.config import settings
 from app.escalation.handler import EscalationHandler
 from app.executor.result import ExecutionStatus

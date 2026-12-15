@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run evaluation against synthetic and held-out data (TASK-010)."""
 
-import json
 import argparse
 from pathlib import Path
 from unittest.mock import patch

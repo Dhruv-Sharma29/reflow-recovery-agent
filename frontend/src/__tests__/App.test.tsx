@@ -21,11 +21,11 @@ vi.mock("../api/client", () => ({
   runBatch: vi.fn(),
   streamBatch: vi.fn().mockRejectedValue(new Error("no stream in tests")),
   BatchStreamError: class BatchStreamError extends Error {
-    constructor(
-      message: string,
-      readonly started: boolean,
-    ) {
+    readonly started: boolean;
+
+    constructor(message: string, started: boolean) {
       super(message);
+      this.started = started;
     }
   },
   resetState: vi.fn().mockResolvedValue({
