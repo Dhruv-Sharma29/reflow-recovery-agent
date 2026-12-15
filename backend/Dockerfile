@@ -1,7 +1,7 @@
 # Reflow API. Runs as a normal long-lived process, not a serverless
 # function: the audit log and idempotency ledger are SQLite files, so state
 # only survives restarts when /data is a mounted volume.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
