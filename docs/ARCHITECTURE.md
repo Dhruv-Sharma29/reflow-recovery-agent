@@ -22,7 +22,8 @@ FailedTransactionEvent
         │
    2. Recommender  (NIM)  advisory. Sees the classification, redacted
         │                 customer history, the permitted-action menu, and
-        │                 measured outcomes. Returns a suggestion.
+        │                 measured outcomes; never an identifier or the
+        │                 error description. Returns a suggestion.
         │
    3. Policy engine       decides. Amount cap, retry limits, global attempt
         │                 cap, cooldown. Publishes permitted_actions.
@@ -241,9 +242,6 @@ for the mock-executor demo only.
 
 ### Known gaps
 
-- **The advisor prompt still carries the amount, event id and error
-  description.** Only the explainer was minimised; the description reaches the
-  advisor, though its output can only pick inside policy's set.
 - **The 0.7 confidence gate is self-reported and uncalibrated.** Replacing it
   with a measured signal is Phase 3 work.
 - **Nothing stops the receivables ladder when the invoice is paid.** There is

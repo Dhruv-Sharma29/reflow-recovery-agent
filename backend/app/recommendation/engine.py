@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 _SHARED_CACHE = RecommendationCache()
 
 _DEFAULT_TIMEOUT = 30.0
-_PROMPT_VERSION = "1.3.0"
+_PROMPT_VERSION = "1.4.0"
 
 _SYSTEM_PROMPT = """\
 You are a revenue-recovery advisor inside a bounded payment system.
@@ -92,13 +92,15 @@ def _event_prompt(
 ) -> str:
     return json.dumps(
         {
+            # No identifiers and no free text: the description is reachable
+            # by anyone who can send a webhook, so it never reaches the
+            # model. The classifier has already read it.
             "payment_event": {
-                "event_id": payment_event.event_id,
                 "amount": payment_event.amount,
                 "currency": payment_event.currency,
                 "payment_method": payment_event.payment_method.value,
                 "error_code": payment_event.error_code,
-                "error_description": payment_event.error_description,
+                "error_reason": payment_event.error_reason,
                 "attempt_number": payment_event.attempt_number,
                 "type": payment_event.type.value,
                 "mandate_status": (
@@ -112,7 +114,6 @@ def _event_prompt(
                     "category": classification.category.value,
                     "confidence": classification.confidence,
                     "rule_id": classification.rule_id,
-                    "reason": classification.reason,
                 }
                 if classification is not None
                 else None
