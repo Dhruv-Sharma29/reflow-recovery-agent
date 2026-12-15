@@ -113,6 +113,13 @@ Two rules sit in front of the table:
 - **An inactive mandate is never charged.** With `mandate_status` expired,
   paused or cancelled, the only permitted action is `trigger_reauthorization`,
   once; a second attempt escalates.
+- **A mandate charge waits for the pre-debit notice.** RBI's E-mandate
+  Framework 2026, clause 6(a), has the issuer notify the customer at least 24
+  hours before a card, PPI or UPI mandate debit. Where an unattended charge
+  would debit a saved mandate (a subscription, a mandate status, or a saved
+  token), `immediate_retry` becomes `scheduled_retry`, every charge waits at
+  least 24h, and the advisor's timing window starts at 24h, not half the
+  category cooldown.
 
 Above these sit a global attempt cap (at most 2 automated executions per
 payment, counted by the server, never taken from the request) and an amount limit
@@ -150,6 +157,7 @@ escalated for manual handling and never retried automatically.
 | A hard decline is never retried on the same instrument | `hard_decline` permits only `switch_payment_method` or `trigger_reauthorization`; `test_razorpay_reasons.py` checks every mapped reason |
 | Reflow does not retry on top of Razorpay Subscriptions | A subscription invoice failure gets `no_action` until `subscription.halted`; checked end to end through the webhook |
 | An inactive mandate is never charged | Expired, paused or cancelled mandates permit `trigger_reauthorization` only |
+| No mandate is charged inside the RBI notice period | `MANDATE_PRE_DEBIT_NOTICE_SECONDS` (24h) floors the cooldown and the advisor's minimum for any mandate debit; `test_mandate_floor.py` checks 300 generated cases |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |

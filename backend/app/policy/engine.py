@@ -30,7 +30,7 @@ Global stopping rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.config import settings
@@ -78,6 +78,22 @@ DEFAULT_AMOUNT_LIMIT = 500000
 # rule to audit instead of seven.
 _COOLDOWN_MIN_FACTOR = 0.5
 _COOLDOWN_MAX_FACTOR = 3.0
+
+# RBI, Digital Payments – E-mandate Framework, 2026 (21 April 2026), clause
+# 6(a): the issuer must notify the customer "at least 24 hours prior to the
+# actual charge / debit" on a card, PPI or UPI mandate, and the customer may
+# opt out of that debit. So no charge of a saved mandate can land sooner, and
+# neither policy nor the advisor may schedule one sooner.
+MANDATE_PRE_DEBIT_NOTICE_SECONDS = 86_400
+
+
+def _is_mandate_debit(event: FailedTransactionEvent) -> bool:
+    """Would an unattended charge here debit a saved mandate or token?"""
+    return (
+        event.type == TransactionType.SUBSCRIPTION
+        or event.mandate_status is not None
+        or bool(event.razorpay and event.razorpay.token_id)
+    )
 
 
 @dataclass(frozen=True)
@@ -429,10 +445,38 @@ class RecoveryPolicyEngine:
                 max_retries=cat_policy.max_retries,
             )
 
+        # --- A mandate charge waits for the pre-debit notice ---
+        # "Immediate" cannot exist for a mandate debit, so it becomes a
+        # scheduled retry, and every charge waits at least the notice period.
+        floor = 0
+        if _is_mandate_debit(payment_event) and (
+            cat_policy.action in CHARGE_ACTIONS
+            or set(cat_policy.alternatives) & CHARGE_ACTIONS
+        ):
+            floor = MANDATE_PRE_DEBIT_NOTICE_SECONDS
+            action = (
+                PolicyAction.SCHEDULED_RETRY
+                if cat_policy.action == PolicyAction.IMMEDIATE_RETRY
+                else cat_policy.action
+            )
+            cat_policy = replace(
+                cat_policy,
+                action=action,
+                alternatives=tuple(
+                    a for a in cat_policy.alternatives
+                    if a not in (PolicyAction.IMMEDIATE_RETRY, action)
+                ),
+                cooldown_seconds=max(cat_policy.cooldown_seconds, floor),
+            )
+
         # --- Allowed: return the prescribed recovery action ---
         reason = cat_policy.reason_template.format(
             attempt=attempt, max_retries=cat_policy.max_retries
         )
+        if floor:
+            reason += (
+                "; a mandate debit waits at least 24h for the RBI pre-debit notice"
+            )
         return PolicyDecision(
             action=cat_policy.action,
             automatic_recovery_allowed=True,
@@ -445,8 +489,9 @@ class RecoveryPolicyEngine:
             current_attempt=attempt,
             amount=amount,
             cooldown_seconds=cat_policy.cooldown_seconds,
-            cooldown_min_seconds=int(
-                cat_policy.cooldown_seconds * _COOLDOWN_MIN_FACTOR
+            # The advisor's window never reaches below the regulatory floor.
+            cooldown_min_seconds=max(
+                int(cat_policy.cooldown_seconds * _COOLDOWN_MIN_FACTOR), floor
             ),
             cooldown_max_seconds=int(
                 cat_policy.cooldown_seconds * _COOLDOWN_MAX_FACTOR
