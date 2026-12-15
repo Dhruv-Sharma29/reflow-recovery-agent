@@ -31,17 +31,29 @@ from app.models.payment_event import (
 # ---------------------------------------------------------------------------
 
 DEFAULT_SEED = 42
-TOTAL_EVENTS = 80  # target count (within 50–100 range)
+TOTAL_EVENTS = 80
 DEV_FRACTION = 0.80  # 80% development, 20% held-out
+# Bumped whenever the generator's output changes; written to provenance.json.
+GENERATOR_VERSION = "2.0.0"
 
 # Base timestamp: 2026-08-25 00:00:00 UTC
 _BASE_TS = datetime(2026, 8, 25, 0, 0, 0, tzinfo=timezone.utc)
 
-# Merchant pool (synthetic)
+# Merchant and customer pools. The held-out slice draws from its own,
+# disjoint pools: a split of one list put 9 of 12 held-out customers and every
+# merchant in the development set too.
 _MERCHANTS = [f"merch_synth_{i:03d}" for i in range(1, 6)]
-
-# Customer pool (synthetic)
 _CUSTOMERS = [f"cust_synth_{i:04d}" for i in range(1, 31)]
+_HELD_OUT_MERCHANTS = [f"merch_held_{i:03d}" for i in range(1, 4)]
+_HELD_OUT_CUSTOMERS = [f"cust_held_{i:04d}" for i in range(1, 21)]
+
+# Razorpay's shape: error code is one of three values and the granular signal
+# is error_reason (Razorpay error-handling and error-reasons pages). Reasons
+# are from those pages; which of the three codes accompanies each reason is
+# not documented per reason, so the code here follows the error-handling
+# page's guidance (customer/input -> BAD_REQUEST_ERROR, gateway ->
+# GATEWAY_ERROR, Razorpay's own fault -> SERVER_ERROR) and is an inference.
+_BAD, _GATEWAY, _SERVER = "BAD_REQUEST_ERROR", "GATEWAY_ERROR", "SERVER_ERROR"
 
 # ---------------------------------------------------------------------------
 # Failure-category templates
@@ -65,7 +77,7 @@ _FAILURE_TEMPLATES: list[dict[str, Any]] = [
     # --- Insufficient Funds (~25%) ---
     {
         "category": FailureCategory.INSUFFICIENT_FUNDS,
-        "error_codes": ["INSUFFICIENT_FUNDS"],
+        "razorpay": [(_BAD, "insufficient_funds")],
         "weight": 25,
         "payment_methods": [PaymentMethod.CARD, PaymentMethod.UPI, PaymentMethod.NETBANKING],
     },
@@ -74,30 +86,60 @@ _FAILURE_TEMPLATES: list[dict[str, Any]] = [
         "category": FailureCategory.EXPIRED_CARD,
         # MANDATE_EXPIRED is substituted for subscription events at generation
         # time (see generate_dataset).
-        "error_codes": ["EXPIRED_CARD", "CARD_EXPIRED"],
+        "razorpay": [(_BAD, "card_expired")],
         "weight": 15,
         "payment_methods": [PaymentMethod.CARD],
     },
     # --- Network Error (~15%) ---
     {
         "category": FailureCategory.NETWORK_ERROR,
-        "error_codes": ["GATEWAY_ERROR", "GATEWAY_TIMEOUT", "NETWORK_ERROR"],
+        "razorpay": [
+            (_GATEWAY, "gateway_technical_error"),
+            (_GATEWAY, "payment_timed_out"),
+            (_GATEWAY, "bank_technical_error"),
+            (_SERVER, "server_error"),
+        ],
         "weight": 15,
         "payment_methods": [PaymentMethod.CARD, PaymentMethod.UPI, PaymentMethod.NETBANKING],
     },
     # --- Bank Decline (~15%) ---
     {
         "category": FailureCategory.BANK_DECLINE,
-        "error_codes": ["BANK_DECLINED", "CARD_DECLINED", "ISSUER_DECLINED"],
-        "weight": 15,
+        "razorpay": [(_BAD, "payment_failed")],
+        "weight": 10,
         "payment_methods": [PaymentMethod.CARD],
     },
     # --- Authentication Failure (~15%) ---
     {
         "category": FailureCategory.AUTHENTICATION_FAILURE,
-        "error_codes": ["AUTHENTICATION_ERROR", "AUTHENTICATION_FAILED"],
+        "razorpay": [
+            (_BAD, "authentication_failed"),
+            (_BAD, "incorrect_otp"),
+            (_BAD, "payment_cancelled"),
+        ],
         "weight": 15,
         "payment_methods": [PaymentMethod.CARD, PaymentMethod.NETBANKING],
+    },
+    # --- Hard Decline (~8%) ---
+    {
+        "category": FailureCategory.HARD_DECLINE,
+        "razorpay": [
+            (_BAD, "card_declined"),
+            (_BAD, "payment_risk_check_failed"),
+            (_BAD, "debit_instrument_blocked"),
+        ],
+        "weight": 8,
+        "payment_methods": [PaymentMethod.CARD],
+    },
+    # --- Limit Exceeded (~5%) ---
+    {
+        "category": FailureCategory.LIMIT_EXCEEDED,
+        "razorpay": [
+            (_BAD, "transaction_daily_limit_exceeded"),
+            (_BAD, "transaction_frequency_limit_exceeded"),
+        ],
+        "weight": 5,
+        "payment_methods": [PaymentMethod.CARD, PaymentMethod.UPI],
     },
     # --- Checkout Abandoned (~12%) ---
     # Never a gateway failure: the customer left before paying, so there is
@@ -126,7 +168,13 @@ _FAILURE_TEMPLATES: list[dict[str, Any]] = [
         # Generic codes with descriptions that carry no recognizable signal, so
         # the classifier correctly fails closed to ``unknown``.
         "category": FailureCategory.UNKNOWN,
-        "error_codes": ["SERVER_ERROR", "BAD_REQUEST_ERROR"],
+        # Real Razorpay reasons the reason table deliberately leaves out, so
+        # the classifier fails closed to unknown.
+        "razorpay": [
+            (_BAD, "input_validation_failed"),
+            (_BAD, "invalid_request"),
+            (_GATEWAY, "deemed_transaction"),
+        ],
         "weight": 15,
         "payment_methods": [PaymentMethod.CARD, PaymentMethod.UPI, PaymentMethod.NETBANKING],
     },
@@ -175,6 +223,15 @@ _DEV_DESCRIPTIONS: dict[FailureCategory, list[str]] = {
         "Step-up verification was abandoned before completion",
         "The customer left the challenge prompt unfinished",
     ],
+    FailureCategory.HARD_DECLINE: [
+        "The issuer refused this card outright and gave no reason",
+        "A fraud screen stopped the charge before authorisation",
+        "The card has been blocked by its bank",
+    ],
+    FailureCategory.LIMIT_EXCEEDED: [
+        "The customer has used up today's spending allowance",
+        "Too many debits were attempted on this instrument today",
+    ],
     FailureCategory.UNKNOWN: [
         "The processor returned a response we could not map to a known cause",
         "Payment did not complete for a reason the provider left unspecified",
@@ -221,6 +278,14 @@ _HELD_OUT_DESCRIPTIONS: dict[FailureCategory, list[str]] = {
         "The added identity check went uncompleted",
         "Verification lapsed before the cardholder confirmed",
     ],
+    FailureCategory.HARD_DECLINE: [
+        "Bank declined the instrument permanently",
+        "Payment stopped by a risk rule at the issuer",
+    ],
+    FailureCategory.LIMIT_EXCEEDED: [
+        "Daily transaction ceiling reached for this account",
+        "Frequency cap on the payment rail was hit",
+    ],
     FailureCategory.UNKNOWN: [
         "The provider ended the payment without a categorizable reason",
         "Settlement aborted under conditions the system could not classify",
@@ -260,6 +325,8 @@ def _build_category_counts(rng: random.Random, total: int) -> list[tuple[dict[st
 def generate_dataset(
     seed: int = DEFAULT_SEED,
     total: int = TOTAL_EVENTS,
+    *,
+    held_out: bool = False,
 ) -> list[FailedTransactionEvent]:
     """Generate a deterministic synthetic failed-payment dataset.
 
@@ -270,8 +337,12 @@ def generate_dataset(
     Returns:
         A list of FailedTransactionEvent objects, sorted by event_id.
     """
-    if not (50 <= total <= 100):
-        raise ValueError(f"total must be between 50 and 100, got {total}")
+    if not (1 <= total <= 500):
+        raise ValueError(f"total must be between 1 and 500, got {total}")
+    merchants = _HELD_OUT_MERCHANTS if held_out else _MERCHANTS
+    customers = _HELD_OUT_CUSTOMERS if held_out else _CUSTOMERS
+    descriptions = _HELD_OUT_DESCRIPTIONS if held_out else _DEV_DESCRIPTIONS
+    prefix = "evt_held" if held_out else "evt_synth"
 
     rng = random.Random(seed)
     category_counts = _build_category_counts(rng, total)
@@ -282,10 +353,10 @@ def generate_dataset(
     for tmpl, count in category_counts:
         for _ in range(count):
             event_idx += 1
-            event_id = f"evt_synth_{event_idx:04d}"
+            event_id = f"{prefix}_{event_idx:04d}"
             payment_id = f"pay_test_{rng.randint(100000, 999999)}"
-            merchant = rng.choice(_MERCHANTS)
-            customer = rng.choice(_CUSTOMERS)
+            merchant = rng.choice(merchants)
+            customer = rng.choice(customers)
 
             # Transaction type: ~40% subscription, 60% one-time
             tx_type = (
@@ -316,17 +387,22 @@ def generate_dataset(
 
             # Error code: the realistic, structured classification signal.
             # Subscriptions whose card lapsed surface as a mandate error.
-            if (
-                tmpl["category"] == FailureCategory.EXPIRED_CARD
-                and tx_type == TransactionType.SUBSCRIPTION
-            ):
-                error_code = "MANDATE_EXPIRED"
+            error_reason = None
+            if "razorpay" in tmpl:
+                error_code, error_reason = rng.choice(tmpl["razorpay"])
+                if (
+                    tmpl["category"] == FailureCategory.EXPIRED_CARD
+                    and tx_type == TransactionType.SUBSCRIPTION
+                ):
+                    # A lapsed subscription surfaces as a recurring-card reason.
+                    error_reason = rng.choice(["token_expired", "card_mandate_expired"])
             else:
+                # Not a gateway failure: the merchant's own telemetry code.
                 error_code = rng.choice(tmpl["error_codes"])
 
             # Error description (development pool; deliberately not the
             # classifier's message tokens).
-            error_description = rng.choice(_DEV_DESCRIPTIONS[tmpl["category"]])
+            error_description = rng.choice(descriptions[tmpl["category"]])
 
             # Attempt number: mostly 1, some retries
             attempt_weights = [0.6, 0.25, 0.1, 0.05]
@@ -347,6 +423,7 @@ def generate_dataset(
                     currency="INR",
                     payment_method=payment_method,
                     error_code=error_code,
+                    error_reason=error_reason,
                     error_description=error_description,
                     failure_category=tmpl["category"],
                     attempt_number=attempt_number,
@@ -421,6 +498,44 @@ def write_dataset(
     return output_path
 
 
+def _git_sha() -> str:
+    import subprocess
+
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+            check=True, cwd=Path(__file__).parent,
+        ).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def write_provenance(path: Path, *, seed: int, total: int, held_out: bool) -> Path:
+    """Write provenance.json beside a dataset: how to regenerate it exactly."""
+    target = path.parent / "provenance.json"
+    target.write_text(
+        json.dumps(
+            {
+                "generator_version": GENERATOR_VERSION,
+                "git_sha": _git_sha(),
+                "seed": seed,
+                "total": total,
+                "slice": "held_out" if held_out else "development",
+                "customer_pool": "cust_held_*" if held_out else "cust_synth_*",
+                "merchant_pool": "merch_held_*" if held_out else "merch_synth_*",
+                "category_weights": {
+                    t["category"].value: t["weight"] for t in _FAILURE_TEMPLATES
+                },
+                "command": "python -m app.ingestion.generator",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
 def generate_and_write(
     seed: int = DEFAULT_SEED,
     total: int = TOTAL_EVENTS,
@@ -440,30 +555,25 @@ def generate_and_write(
         # Resolve relative to project root (two levels up from this file)
         data_dir = Path(__file__).resolve().parent.parent.parent.parent / "data"
 
-    events = generate_dataset(seed=seed, total=total)
-    dev_events, held_out_events = split_dataset(events, seed=seed)
-
-    # Re-word the held-out slice from a disjoint phrase pool so its prose is
-    # genuinely unseen. Classification is code-driven, so the correct label is
-    # unchanged — this only removes any chance of description leakage inflating
-    # held-out accuracy. Deterministic: seeded and iterated in a fixed order.
-    swap_rng = random.Random(seed + 1)
-    held_out_events = [
-        e.model_copy(
-            update={
-                "error_description": swap_rng.choice(
-                    _HELD_OUT_DESCRIPTIONS[e.failure_category]
-                )
-            }
-        )
-        for e in held_out_events
-    ]
+    # Two independent draws from disjoint customer, merchant and wording
+    # pools, not one list split in two.
+    dev_total = round(total * DEV_FRACTION)
+    dev_events = generate_dataset(seed=seed, total=dev_total)
+    held_out_events = generate_dataset(
+        seed=seed + 1, total=total - dev_total, held_out=True
+    )
+    events = dev_events + held_out_events
 
     synthetic_path = data_dir / "synthetic" / "failed_transactions.json"
     held_out_path = data_dir / "held_out" / "failed_transactions.json"
 
     write_dataset(dev_events, synthetic_path)
     write_dataset(held_out_events, held_out_path)
+    for path, slice_seed, count, held in (
+        (synthetic_path, seed, dev_total, False),
+        (held_out_path, seed + 1, total - dev_total, True),
+    ):
+        write_provenance(path, seed=slice_seed, total=count, held_out=held)
 
     # Compute category counts
     from collections import Counter

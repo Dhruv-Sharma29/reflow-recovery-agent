@@ -249,6 +249,13 @@ and it scored the classifier's guess instead of the real cause.
 The `Evaluator` uses realistic capture against a world by default, and its
 safety check uses the policy's own limits instead of looser hard-coded ones.
 
+Data: `data/synthetic` (development) and `data/held_out` are generated
+separately from disjoint customer, merchant and wording pools, in Razorpay's
+error shape, each with a `provenance.json`. Learned rates (`/learned`, and the
+evidence the advisor sees) carry a Beta(1,1) posterior mean and a 95% Wilson
+interval instead of hiding small samples behind a minimum count, and the A/B
+arms read one evidence snapshot frozen before either runs.
+
 ## Persistence
 
 Raw `sqlite3`, no ORM. Both stores open their connection through `app/db.py`:

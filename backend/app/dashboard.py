@@ -134,6 +134,7 @@ def _arm_pipeline(
     *,
     allow_model_action_choice: bool = True,
     live_llm: bool = True,
+    evidence: list[dict] | None = None,
 ) -> RecoveryPipeline:
     """A pipeline bound to its own isolated state: an A/B arm or a demo batch.
 
@@ -157,6 +158,7 @@ def _arm_pipeline(
         state_store=state_store,
         outreach=SimulatedOutreachDispatcher(),
         allow_model_action_choice=allow_model_action_choice,
+        evidence=evidence,
     )
 
 
@@ -1208,6 +1210,9 @@ def run_ab(
     acquire_batch_slot()
     control_store = _isolated_store()
     treatment_store = _isolated_store()
+    # Freeze the evidence before either arm runs: both write to the shared
+    # audit log, and an arm must not learn from the other arm's results.
+    evidence = _audit_logger.outcome_stats(min_observations=1)
     try:
         # The arms are independent: each has its own state store and the
         # only experimental variable remains action choice. Running them in
@@ -1221,7 +1226,9 @@ def run_ab(
                 seed,
                 True,
                 True,
-                _arm_pipeline(control_store, allow_model_action_choice=False),
+                _arm_pipeline(
+                    control_store, allow_model_action_choice=False, evidence=evidence
+                ),
                 state_store=control_store,
             )
             treatment_future = executor.submit(
@@ -1230,7 +1237,9 @@ def run_ab(
                 seed,
                 True,
                 True,
-                _arm_pipeline(treatment_store, allow_model_action_choice=True),
+                _arm_pipeline(
+                    treatment_store, allow_model_action_choice=True, evidence=evidence
+                ),
                 state_store=treatment_store,
             )
             control = control_future.result()

@@ -1,0 +1,22 @@
+{
+  "generator_version": "2.0.0",
+  "git_sha": "bc45bc38a1473d97dba78a3ded367568e3aa536b",
+  "seed": 43,
+  "total": 16,
+  "slice": "held_out",
+  "customer_pool": "cust_held_*",
+  "merchant_pool": "merch_held_*",
+  "category_weights": {
+    "insufficient_funds": 25,
+    "expired_card": 15,
+    "network_error": 15,
+    "bank_decline": 10,
+    "authentication_failure": 15,
+    "hard_decline": 8,
+    "limit_exceeded": 5,
+    "checkout_abandoned": 12,
+    "overdue_receivable": 10,
+    "unknown": 15
+  },
+  "command": "python -m app.ingestion.generator"
+}

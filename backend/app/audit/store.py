@@ -149,6 +149,17 @@ def _pseudonymise(customer_id: str | None) -> str | None:
     return f"cref_{digest[:16]}"
 
 
+def _wilson(successes: int, n: int, z: float = 1.96) -> dict[str, float]:
+    """95% Wilson score interval for a success rate."""
+    if n == 0:
+        return {"ci_low": 0.0, "ci_high": 1.0}
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / denom
+    return {"ci_low": round(max(0.0, centre - half), 3), "ci_high": round(min(1.0, centre + half), 3)}
+
+
 def _scheduled_for(execution: ExecutionResult) -> str | None:
     """ISO timestamp a deferred retry becomes eligible, if it was scheduled.
 
@@ -413,6 +424,10 @@ class AuditLogger:
                 "recovered": row[2],
                 "attempts": row[3],
                 "success_rate": round(row[2] / row[3], 3) if row[3] else 0.0,
+                # A rate from 3 observations means little; say how little.
+                # Beta(1, 1) posterior mean and a 95% Wilson interval.
+                "posterior_mean": round((row[2] + 1) / (row[3] + 2), 3),
+                **_wilson(row[2], row[3]),
             }
             for row in rows
         ]

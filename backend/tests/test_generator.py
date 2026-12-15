@@ -61,6 +61,8 @@ EXPECTED_CATEGORIES = {
     "network_error",
     "bank_decline",
     "authentication_failure",
+    "hard_decline",
+    "limit_exceeded",
     "unknown",
     "overdue_receivable",
     "checkout_abandoned",
@@ -322,12 +324,12 @@ class TestDatasetSize:
         assert len(events) == 100
 
     def test_rejects_below_minimum(self) -> None:
-        with pytest.raises(ValueError, match="must be between 50 and 100"):
-            generate_dataset(seed=42, total=49)
+        with pytest.raises(ValueError, match="must be between 1 and 500"):
+            generate_dataset(seed=42, total=0)
 
     def test_rejects_above_maximum(self) -> None:
-        with pytest.raises(ValueError, match="must be between 50 and 100"):
-            generate_dataset(seed=42, total=101)
+        with pytest.raises(ValueError, match="must be between 1 and 500"):
+            generate_dataset(seed=42, total=501)
 
 
 # ===================================================================

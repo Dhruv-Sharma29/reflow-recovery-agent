@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1090%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-884-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1101%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-895-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-206-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -213,11 +213,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1090 unit tests**, last run locally on 2026-12-15:
+**1101 unit tests**, last run locally on 2026-12-15:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **884 passed**, 2 deselected |
+| Backend (pytest) | **895 passed**, 2 deselected |
 | Frontend (vitest) | **206 passed** |
 | End-to-end (Playwright) | **14 passed**, against a live API |
 | Production build | successful |
@@ -245,12 +245,13 @@ python evaluate.py                     # evaluate both slices
 escalation, unknown-failure escalation, amount-cap escalation, and a simulated
 executor failure. Reports land in `backend/evaluation_results/`.
 
-**Evaluation integrity.** Classification is driven by the structured
-`error_code` — the signal a real Razorpay integration receives — not by
-keyword-matching free text. The generator keeps descriptions independent of the
-classifier's rules, and the held-out slice is re-worded from a disjoint phrase
-pool, so held-out accuracy measures generalisation rather than the dataset
-echoing the classifier back at itself.
+**Evaluation integrity.** Generated events have Razorpay's shape: one of
+`BAD_REQUEST_ERROR`, `GATEWAY_ERROR` or `SERVER_ERROR` plus a documented
+`error_reason`, which is what classification reads. The held-out slice is drawn
+separately from disjoint customers, merchants and wording, not split off the
+same list, and each slice has a `provenance.json` (generator version, git SHA,
+seed, weights) beside it. Classification accuracy is still a lookup of a known
+reason, so it shows the table is complete, not that the classifier generalises.
 
 Outcomes are scored in a simulated world written apart from the policy: success
 depends on the event's true cause, timing and attempt count, with every rate

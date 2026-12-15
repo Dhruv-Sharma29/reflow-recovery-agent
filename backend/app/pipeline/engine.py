@@ -64,6 +64,7 @@ class RecoveryPipeline:
         outreach: SimulatedOutreachDispatcher | None = None,
         allow_model_action_choice: bool = True,
         model_action_choice_min_confidence: float | None = None,
+        evidence: list[dict] | None = None,
     ) -> None:
         self.classifier = classifier
         self.policy_engine = policy_engine
@@ -87,6 +88,10 @@ class RecoveryPipeline:
         # event, so they are cached briefly rather than re-aggregated 60 times.
         self._outcome_cache: list[dict] = []
         self._outcome_cache_at: datetime | None = None
+        # A frozen snapshot of learned outcomes. Two A/B arms given the same
+        # snapshot reason from identical evidence, instead of each reading a
+        # shared audit log that the other arm is writing to.
+        self._frozen_evidence = evidence
         # When present, actions carrying a policy cooldown are persisted as
         # scheduled jobs instead of running immediately.
         self.state_store = state_store
@@ -491,6 +496,8 @@ class RecoveryPipeline:
         Any failure yields an empty list — the advisor then reasons without
         the evidence, which is exactly how it behaved before.
         """
+        if self._frozen_evidence is not None:
+            return self._frozen_evidence
         if self.audit_logger is None:
             return []
         now = datetime.now(timezone.utc)
@@ -500,9 +507,9 @@ class RecoveryPipeline:
         ):
             return self._outcome_cache
         try:
-            # One observation proves nothing; require a couple before showing
-            # a rate the advisor might act on.
-            self._outcome_cache = self.audit_logger.outcome_stats(min_observations=3)
+            # Every row, each with its interval: thin evidence is shown as
+            # thin rather than hidden behind a minimum count.
+            self._outcome_cache = self.audit_logger.outcome_stats(min_observations=1)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Pipeline: outcome stats unavailable: %s", exc)
             self._outcome_cache = []
