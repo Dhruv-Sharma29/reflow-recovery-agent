@@ -45,6 +45,7 @@ from app.models.payment_event import (
 )
 from app.policy.result import (
     CHARGE_ACTIONS,
+    CUSTOMER_ACTIONS,
     EscalationReason,
     PolicyAction,
     PolicyDecision,
@@ -253,8 +254,10 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
         category=FailureCategory.CHECKOUT_ABANDONED,
         action=PolicyAction.SEND_CHECKOUT_LINK,
         # Nothing was declined, so there is nothing to retry: the only lever
-        # is asking the customer to come back. Two nudges, an hour apart —
-        # a basket goes cold quickly, and a third message is harassment.
+        # is asking the customer to come back. The first nudge after an hour,
+        # because a basket goes cold quickly; the second a day later, outside
+        # the 1-message-per-24h cap (decision 2026-12-15). A third is
+        # harassment.
         max_retries=2,
         cooldown_seconds=3_600,
         rule_id="policy.checkout_abandoned.nudge_1h",
@@ -587,6 +590,19 @@ class RecoveryPolicyEngine:
                     a for a in cat_policy.alternatives
                     if a not in (PolicyAction.IMMEDIATE_RETRY, action)
                 ),
+                cooldown_seconds=max(cat_policy.cooldown_seconds, floor),
+            )
+
+        # --- A follow-up message waits out the per-customer message window ---
+        # Otherwise the rolling message cap refuses it and pages a person.
+        if (
+            attempt > 1
+            and cat_policy.cooldown_seconds > 0
+            and cat_policy.action in CUSTOMER_ACTIONS
+        ):
+            floor = max(floor, MESSAGE_WINDOW_SECONDS)
+            cat_policy = replace(
+                cat_policy,
                 cooldown_seconds=max(cat_policy.cooldown_seconds, floor),
             )
 

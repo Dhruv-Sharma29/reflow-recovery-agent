@@ -127,3 +127,25 @@ class TestEndToEnd:
         ).json()
         scenarios = {row["scenario"] for row in body["by_scenario"]}
         assert "checkout_abandoned" in scenarios
+
+
+class TestNudgeSpacing:
+    """First nudge after an hour; the second a day later, so it fits the
+    1-message-per-24h cap instead of being refused and escalated."""
+
+    def _decide(self, attempt):
+        from app.classifier.engine import FailureClassifier
+        from app.policy.engine import RecoveryPolicyEngine
+
+        event = _abandoned().model_copy(update={"attempt_number": attempt})
+        return RecoveryPolicyEngine().evaluate(event, FailureClassifier().classify(event))
+
+    def test_the_first_nudge_still_waits_one_hour(self):
+        assert self._decide(1).cooldown_seconds == 3600
+
+    def test_the_second_waits_a_day_and_the_advisor_cannot_shorten_it(self):
+        from app.policy.engine import MESSAGE_WINDOW_SECONDS
+
+        decision = self._decide(2)
+        assert decision.cooldown_seconds >= MESSAGE_WINDOW_SECONDS
+        assert decision.cooldown_min_seconds >= MESSAGE_WINDOW_SECONDS

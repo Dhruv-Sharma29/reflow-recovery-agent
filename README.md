@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1075%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-869-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1077%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-871-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-206-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -213,11 +213,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1075 unit tests**, last run locally on 2026-12-14:
+**1077 unit tests**, last run locally on 2026-12-15:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **869 passed**, 2 deselected |
+| Backend (pytest) | **871 passed**, 2 deselected |
 | Frontend (vitest) | **206 passed** |
 | End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |

@@ -102,7 +102,7 @@ prompt version.
 | `authentication_failure` | `resend_auth_prompt` | 1 | — | — |
 | `hard_decline` | `switch_payment_method` | 1 | — | `trigger_reauthorization` |
 | `limit_exceeded` | `scheduled_retry` | 1 | 24h | `switch_payment_method` |
-| `checkout_abandoned` | `send_checkout_link` | 2 | 1h | `send_payment_reminder` |
+| `checkout_abandoned` | `send_checkout_link` | 2 | 1h, then 24h | `send_payment_reminder` |
 | `overdue_receivable` | `send_payment_reminder` | 5 | ladder | — |
 | `unknown` | `no_action` | 0 | — | — |
 
@@ -165,7 +165,8 @@ most 4 charges per card or token in a rolling 30 days, and at most 1 message
 (any customer action: link, reminder, re-auth prompt) per customer in a
 rolling 24 hours. Both are checked inside the ledger reservation; past either,
 the action is refused and escalated to a person, as is a refusal at the
-per-payment cap.
+per-payment cap. A follow-up customer message waits out the 24-hour window, so
+checkout's second nudge goes a day after the first rather than being refused.
 
 Above these sit a global attempt cap (at most 2 automated executions per
 payment, counted by the server, never taken from the request) and an amount limit
@@ -254,9 +255,6 @@ for the mock-executor demo only.
 - **Nothing stops the receivables ladder when the invoice is paid.** There is
   no live receivables source yet, so no payment signal cancels the pending
   rungs; a paid invoice would keep getting reminders until a reset.
-- **A second checkout nudge never goes out automatically.** `checkout_abandoned`
-  allows two nudges an hour apart, but the 1-message-per-24h cap refuses the
-  second and escalates it. The cadence and the cap need reconciling.
 - **An unidentified customer (`customer_id` "unknown") is not message-capped**,
   since grouping every unknown customer together would block real messages.
 - **Peak-hour timing applies to scheduled jobs only.** A UPI mandate charge
