@@ -1358,7 +1358,7 @@ def list_scheduled(
     status: str | None = Query(
         default=None, description=(
             "Filter by job status "
-            "(pending/running/done/awaiting_capture/failed)"
+            "(pending/running/done/awaiting_capture/escalated/stuck/failed)"
         )
     ),
 ) -> dict[str, Any]:

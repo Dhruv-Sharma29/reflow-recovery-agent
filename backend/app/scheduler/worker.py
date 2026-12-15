@@ -26,6 +26,9 @@ from app.policy.result import PolicyAction
 
 logger = logging.getLogger(__name__)
 
+# A job still "running" after this long lost its worker (crash or restart).
+STUCK_AFTER = timedelta(hours=1)
+
 
 @dataclass
 class SchedulerRunReport:
@@ -39,6 +42,8 @@ class SchedulerRunReport:
     awaiting_capture: int = 0
     # Handed to a person: the job's follow-up was an escalation, not an action.
     escalated: int = 0
+    # Left "running" by a worker that died; now "stuck" for a person to check.
+    stuck: int = 0
     amount_recovered: int = 0
     job_ids: list[str] = field(default_factory=list)
     # Recovered amount and count per failure category, so a caller can
@@ -57,6 +62,7 @@ class SchedulerRunReport:
             "failed": self.failed,
             "awaiting_capture": self.awaiting_capture,
             "escalated": self.escalated,
+            "stuck": self.stuck,
             "amount_recovered": self.amount_recovered,
             "job_ids": list(self.job_ids),
             "delays_seconds": list(self.delays_seconds),
@@ -135,6 +141,12 @@ def run_due_jobs(store, pipeline, now: datetime | None = None) -> SchedulerRunRe
     """
     evaluated_at = now or datetime.now(timezone.utc)
     report = SchedulerRunReport()
+
+    # ponytail: a fixed hour; no job legitimately runs that long here.
+    stuck = store.mark_stuck_jobs(datetime.now(timezone.utc) - STUCK_AFTER)
+    if stuck:
+        logger.error("Scheduler: %d job(s) left running by a dead worker: %s", len(stuck), stuck)
+    report.stuck = len(stuck)
 
     for job in store.due_jobs(evaluated_at):
         job_id = job["job_id"]

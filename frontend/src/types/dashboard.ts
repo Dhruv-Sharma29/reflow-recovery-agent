@@ -213,6 +213,8 @@ export interface SchedulerSummary {
   awaiting_capture?: number;
   /** Follow-ups handed to a person (receivables hand-off, 72h re-auth check). */
   escalated?: number;
+  /** Left running by a worker that died; a person must check the gateway. */
+  stuck?: number;
   amount_recovered?: number;
   job_ids: string[];
 }

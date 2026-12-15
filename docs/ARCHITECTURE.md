@@ -240,7 +240,8 @@ and the audit chain head.
 - `scheduled_jobs` — deferred retries with their eligibility time. Status runs
   `pending` → `running` (claimed) → `done`, `awaiting_capture` (link sent or
   debit queued, no money yet), `escalated` (a follow-up handed to a person)
-  or `failed`.
+  or `failed`. A job still `running` an hour later lost its worker and is
+  marked `stuck` on the next pass, for a person to check against the gateway.
 
 Deployment note: durable state needs a **persistent disk** (a paid Render
 plan) or a Postgres port. The free-plan blueprint is ephemeral and suitable
@@ -282,8 +283,6 @@ for the mock-executor demo only.
   the in-process claim, not the cap or cooldown checks.
 - **`payment.captured` does not cancel pending jobs**, and nothing yet moves an
   `awaiting_capture` job to `done` when the customer pays.
-- **A crash mid-job leaves it `running`**, so it is never retried
-  automatically; a person has to look at it.
 - **The scheduler runs in the API process.** A second API instance runs its own
   loop; the atomic claim keeps them from running a job twice, but each instance
   needs the same database for that to hold.

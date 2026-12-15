@@ -261,3 +261,26 @@ def test_the_background_worker_runs_due_jobs(store):
 
     assert pipeline.calls == 1
     assert store.list_jobs()[0]["status"] == "done"
+
+
+def test_a_job_left_running_by_a_dead_worker_is_surfaced(store):
+    """It used to stay 'running' forever, invisible to everyone."""
+    job_id = _due_job(store)
+    assert store.claim_job(job_id)
+    store._connection.execute(
+        "UPDATE scheduled_jobs SET updated_at = ? WHERE job_id = ?",
+        ((datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(), job_id),
+    )
+    store._connection.commit()
+
+    report = run_due_jobs(store, _CountingPipeline(), now=T0)
+
+    assert report.stuck == 1
+    assert store.list_jobs()[0]["status"] == "stuck"
+
+
+def test_a_job_running_now_is_left_alone(store):
+    job_id = _due_job(store)
+    assert store.claim_job(job_id)
+    assert run_due_jobs(store, _CountingPipeline(), now=T0).stuck == 0
+    assert store.list_jobs()[0]["status"] == "running"

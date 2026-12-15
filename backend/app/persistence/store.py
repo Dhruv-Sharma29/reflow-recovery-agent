@@ -482,6 +482,29 @@ class RecoveryStateStore:
             self._connection.commit()
             return cursor.rowcount == 1
 
+    def mark_stuck_jobs(self, older_than: datetime) -> list[str]:
+        """Jobs still ``running`` since before ``older_than``: their worker died.
+
+        They become ``stuck`` rather than ``pending``. Re-running one would
+        only hit its ledger reservation and come back a duplicate, and whether
+        the gateway acted before the crash is for a person to check.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT job_id FROM scheduled_jobs "
+                "WHERE status = 'running' AND updated_at < ?",
+                (older_than.isoformat(),),
+            ).fetchall()
+            ids = [row[0] for row in rows]
+            if ids:
+                self._connection.executemany(
+                    "UPDATE scheduled_jobs SET status = 'stuck', updated_at = ? "
+                    "WHERE job_id = ? AND status = 'running'",
+                    [(_now_iso(), job_id) for job_id in ids],
+                )
+                self._connection.commit()
+        return ids
+
     def mark_job(self, job_id: str, status: str) -> None:
         """Move a job to its final status (done, awaiting_capture or failed)."""
         with self._lock:
