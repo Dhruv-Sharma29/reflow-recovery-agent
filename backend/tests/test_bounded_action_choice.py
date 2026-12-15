@@ -69,10 +69,10 @@ class TestPermittedSet:
         assert d.permitted_actions == []
 
 
-def _recommend(action):
+def _recommend(action, cause=FailureCategory.NETWORK_ERROR):
     return RecoveryRecommendation(
         success=True, revenue_at_risk=True, risk_score=0.9,
-        suggested_cause=None, suggested_action=action, confidence=0.9,
+        suggested_cause=cause, suggested_action=action, confidence=0.9,
         evidence=[], model_id="test", is_fallback=False,
     )
 
@@ -88,10 +88,10 @@ class TestPipelineHonoursTheBound:
         from app.pipeline.engine import RecoveryPipeline
         from app.reasoning.engine import RecoveryReasoner
 
-        def make(suggested):
+        def make(suggested, cause=FailureCategory.NETWORK_ERROR):
             class Stub:
                 def recommend(self, *a, **k):
-                    return _recommend(suggested)
+                    return _recommend(suggested, cause)
 
             return RecoveryPipeline(
                 classifier=FailureClassifier(),
@@ -113,6 +113,17 @@ class TestPipelineHonoursTheBound:
         )
         assert result.policy_decision.action is PolicyAction.SCHEDULED_RETRY
         assert result.action_source == "model"
+
+    def test_a_recommendation_with_the_wrong_cause_cannot_choose(
+        self, pipeline_factory
+    ):
+        """Regression: policy marked it REJECTED, yet the pipeline acted on it."""
+        result = pipeline_factory(
+            PolicyAction.SCHEDULED_RETRY, cause=FailureCategory.EXPIRED_CARD
+        ).process(_event("GATEWAY_ERROR"))
+        assert result.policy_decision.recommendation_status.value == "rejected"
+        assert result.policy_decision.action is PolicyAction.IMMEDIATE_RETRY
+        assert result.action_source == "policy"
 
     def test_model_choice_outside_the_set_is_ignored(self, pipeline_factory):
         # TRIGGER_REAUTHORIZATION is not authorised for a network error.

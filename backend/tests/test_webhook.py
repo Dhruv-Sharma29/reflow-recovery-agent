@@ -19,6 +19,7 @@ from app.config import settings
 from app.main import app
 from app.razorpay.webhook import WebhookRejected, parse_failed_payment
 
+# Deliberately unauthenticated: Razorpay sends a signature, never X-API-Key.
 client = TestClient(app)
 
 SECRET = "whsec_test_123"
@@ -48,11 +49,13 @@ def _sign(raw: bytes, secret: str = SECRET) -> str:
     return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
 
 
-def _post(raw: bytes, signature: str | None):
+def _post(raw: bytes, signature: str | None, event_id: str | None = None):
     headers = {"Content-Type": "application/json"}
     if signature is not None:
         headers["X-Razorpay-Signature"] = signature
-    return client.post("/api/dashboard/webhook/razorpay", content=raw, headers=headers)
+    if event_id is not None:
+        headers["X-Razorpay-Event-Id"] = event_id
+    return client.post("/webhooks/razorpay", content=raw, headers=headers)
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +64,17 @@ def _secret(monkeypatch):
 
 
 class TestSignatureIsTheBoundary:
+    def test_the_dashboard_key_is_not_required(self) -> None:
+        """Regression: the route once sat behind get_api_key and 401'd every delivery."""
+        raw = _body()
+        response = _post(raw, _sign(raw))
+        assert response.status_code == 200, response.text
+        assert "X-API-Key" not in client.headers
+
+    def test_the_old_dashboard_path_is_gone(self) -> None:
+        raw = _body()
+        assert client.post("/api/dashboard/webhook/razorpay", content=raw).status_code in (401, 404)
+
     def test_a_correctly_signed_payload_is_processed(self) -> None:
         raw = _body()
         response = _post(raw, _sign(raw))
@@ -136,3 +150,66 @@ class TestPayloadMapping:
         event = parse_failed_payment(_body(method="wallet_xyz"))
         assert event is not None
         assert event.razorpay_payment_id == "pay_live_001"
+
+
+class TestCurrencyAndShape:
+    def test_a_foreign_currency_is_handed_to_a_person_not_chased(self) -> None:
+        """A USD amount would otherwise be compared against a paise cap. It is
+        acknowledged, never run through policy, and lands in the audit log."""
+        from app.services import get_services
+        from app.audit.result import AuditOutcome
+
+        raw = _body(id="pay_usd_1", currency="USD", amount=499900)
+        response = _post(raw, _sign(raw))
+        assert response.status_code == 200
+        assert "escalated" in response.json()["reason"]
+        (record,) = [
+            r for r in get_services().audit_logger.list_records(limit=None)
+            if r.payment_id == "pay_usd_1"
+        ]
+        assert record.final_outcome is AuditOutcome.ESCALATED
+        assert record.classification_category is None
+
+    def test_an_invalid_amount_is_a_400_not_a_500(self) -> None:
+        raw = _body(amount=0)
+        assert _post(raw, _sign(raw)).status_code == 400
+
+
+def test_the_event_model_refuses_other_currencies() -> None:
+    from pydantic import ValidationError
+    from app.models.payment_event import FailedTransactionEvent
+
+    with pytest.raises(ValidationError):
+        FailedTransactionEvent.model_validate({"currency": "USD"})
+
+
+class TestRedeliveries:
+    def test_a_redelivered_event_is_acknowledged_once(self) -> None:
+        import uuid
+
+        raw = _body(id=f"pay_redeliver_{uuid.uuid4().hex[:8]}")
+        event_id = f"evt_{uuid.uuid4().hex}"
+        first = _post(raw, _sign(raw), event_id)
+        again = _post(raw, _sign(raw), event_id)
+        assert first.json()["processed"] is True
+        assert again.status_code == 200
+        assert again.json() == {
+            "accepted": True, "processed": False, "reason": "duplicate delivery",
+        }
+
+    def test_a_failed_delivery_can_be_retried(self, monkeypatch) -> None:
+        import uuid
+
+        from app.services import get_services
+
+        raw = _body(id=f"pay_retry_{uuid.uuid4().hex[:8]}")
+        event_id = f"evt_{uuid.uuid4().hex}"
+
+        def boom(_event):
+            raise RuntimeError("database locked")
+
+        monkeypatch.setattr(get_services().pipeline, "process", boom)
+        assert _post(raw, _sign(raw), event_id).status_code == 500
+        monkeypatch.undo()
+        monkeypatch.setattr(settings, "razorpay_webhook_secret", SECRET)
+        assert _post(raw, _sign(raw), event_id).json()["processed"] is True

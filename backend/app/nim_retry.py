@@ -80,3 +80,19 @@ def with_retries(
                 delay,
             )
             sleep(delay)
+
+
+# The Nemotron reasoning models think by default, and the trace lands in
+# ``content`` ahead of the JSON. With a 256-token budget that either truncates
+# or breaks json.loads, so both engines ask for the instruct mode instead.
+NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def finish_reason(body: dict) -> str | None:
+    """Why the model stopped, logged so truncation is not mistaken for bad JSON."""
+    try:
+        reason = body["choices"][0].get("finish_reason")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None
+    logger.info("NIM finish_reason=%s", reason)
+    return reason

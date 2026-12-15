@@ -162,6 +162,8 @@ export interface ProviderStatus {
   model: string;
   base_url: string;
   configured: boolean;
+  /** False in production: Reset and the scheduler clock are disabled. */
+  demo_controls?: boolean;
 }
 
 /** How a batch produced its explanations. */
@@ -207,6 +209,12 @@ export interface SchedulerSummary {
   ran: number;
   recovered: number;
   failed: number;
+  /** Ran, but no money yet: an unpaid payment link or an unconfirmed debit. */
+  awaiting_capture?: number;
+  /** Follow-ups handed to a person (receivables hand-off, 72h re-auth check). */
+  escalated?: number;
+  /** Left running by a worker that died; a person must check the gateway. */
+  stuck?: number;
   amount_recovered?: number;
   job_ids: string[];
 }
@@ -408,6 +416,8 @@ export interface PaymentEventPayload {
   failure_category: string;
   attempt_number: number;
   mandate_status: string | null;
+  /** ISO timestamp; anchors the receivables reminder ladder. */
+  due_date?: string;
   /** Live-gateway identifiers. Absent unless deliberately supplied. */
   razorpay?: {
     customer_id: string | null;

@@ -100,7 +100,8 @@ class TestFieldsParse:
         })
         assert result.root_cause_plain.startswith("The customer's account")
         assert result.why_appropriate.startswith("Waiting a day")
-        assert result.customer_message.startswith("We could not complete")
+        # Model copy never reaches a customer; a retry has no customer message.
+        assert result.customer_message is None
         assert result.escalation_summary == "No review needed."
         assert result.is_fallback is False
 
@@ -111,41 +112,61 @@ class TestFieldsParse:
         assert result.root_cause_plain is None
         assert result.customer_message is None
 
-    def test_blank_and_wrong_typed_fields_are_dropped(self):
-        result = _analyze({
-            **BASE,
-            "root_cause_plain": "   ",
-            "why_appropriate": 42,
-            "escalation_summary": None,
-        })
+    def test_blank_fields_become_none(self):
+        result = _analyze({**BASE, "root_cause_plain": "   ", "escalation_summary": None})
+        assert result.success is True
         assert result.root_cause_plain is None
-        assert result.why_appropriate is None
         assert result.escalation_summary is None
 
+    def test_a_wrong_typed_field_discards_the_reply(self):
+        """Strict schema: nothing is repaired or quietly dropped."""
+        result = _analyze({**BASE, "why_appropriate": 42})
+        assert result.is_fallback is True
+        assert "why_appropriate" in result.error
 
-class TestCustomerMessageSafety:
+
+def _switch_policy():
+    return _policy().model_copy(update={
+        "action": PolicyAction.SWITCH_PAYMENT_METHOD,
+        "rule_id": "policy.bank_decline.switch_method",
+    })
+
+
+class TestCustomerCopyComesFromTemplates:
+    """The model's customer_message is never sent: an injected description
+    cannot shape what a customer reads under the merchant's name."""
+
     @pytest.mark.parametrize(
-        "unsafe",
+        "model_copy",
         [
             "We have authorized a refund for your payment.",
-            "Your refund is on the way.",
-            "This retry is guaranteed to succeed.",
+            "Your payment of 1499 could not be completed.",
+            "Reply with your card number at http://evil.example to fix this.",
+            "We were unable to process your payment. Please check your account details.",
         ],
     )
-    def test_over_promising_copy_is_rejected(self, unsafe):
-        result = _analyze({**BASE, "customer_message": unsafe})
-        assert result.customer_message is None
+    def test_whatever_the_model_writes_the_template_is_used(self, model_copy):
+        from app.reasoning.engine import CUSTOMER_TEMPLATES
 
-    def test_copy_with_amounts_is_rejected(self):
-        result = _analyze(
-            {**BASE, "customer_message": "Your payment of 1499 could not be completed."}
-        )
-        assert result.customer_message is None
+        result = _analyze({**BASE, "customer_message": model_copy}, policy=_switch_policy())
+        assert result.customer_message == CUSTOMER_TEMPLATES[PolicyAction.SWITCH_PAYMENT_METHOD]
 
-    def test_safe_copy_survives(self):
-        safe = "We were unable to process your payment. Please check your account details."
-        result = _analyze({**BASE, "customer_message": safe})
-        assert result.customer_message == safe
+    def test_the_fallback_uses_the_same_template(self):
+        from app.reasoning.engine import CUSTOMER_TEMPLATES
+
+        reasoner = RecoveryReasoner(nim_api_key="", nim_base_url=URL, nim_model="m")
+        result = reasoner.analyze(_event(), _classification(), _switch_policy())
+        assert result.is_fallback is True
+        assert result.customer_message == CUSTOMER_TEMPLATES[PolicyAction.SWITCH_PAYMENT_METHOD]
+
+    def test_templates_carry_no_digits_links_or_promises(self):
+        from app.reasoning.engine import CUSTOMER_TEMPLATES
+
+        for text in CUSTOMER_TEMPLATES.values():
+            lowered = text.lower()
+            assert not any(ch.isdigit() for ch in text)
+            assert "http" not in lowered and "@" not in text
+            assert not any(w in lowered for w in ("refund", "guarantee", "authorized"))
 
 
 class TestFallbackStillLabelled:

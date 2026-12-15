@@ -12,13 +12,13 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.config import settings
 from app.main import app
 from app.razorpay.health import check_credentials
 
-client = TestClient(app)
+client = authed_client(app)
 
 SECRET = "super_secret_value_98765"
 

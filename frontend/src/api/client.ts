@@ -38,9 +38,9 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
  * Sent as X-API-Key when the backend is configured to require one.
  *
  * This is NOT a secret. Vite inlines env vars into the bundle at build time,
- * so anyone who opens the deployed page can read it. It deters casual traffic
- * against a public demo host; it is not access control. A backend that needs
- * real authentication has to do it per-user on the server.
+ * so anyone who opens the deployed page can read it. The backend treats it as
+ * the demo tier only: reset, the scheduler, audit export and live /process
+ * need a server-only OPERATOR_API_KEY, which must never go in a VITE_ variable.
  */
 /** Auth header, or nothing when the backend runs unauthenticated locally. */
 function authHeaders(): Record<string, string> {
@@ -207,6 +207,24 @@ export async function runBatch(
  * Uses fetch rather than EventSource because EventSource cannot carry a
  * timeout and cannot be aborted, and a batch is long enough to need both.
  */
+/** No bytes for this long (heartbeats included) means the stream is dead. */
+const STREAM_INACTIVITY_MS = 60_000;
+
+/**
+ * Thrown when a stream fails. ``started`` says whether the server had begun
+ * the batch: once it has, falling back to the blocking endpoint would run a
+ * second, different batch.
+ */
+export class BatchStreamError extends Error {
+  readonly started: boolean;
+
+  constructor(message: string, started: boolean) {
+    super(message);
+    this.name = "BatchStreamError";
+    this.started = started;
+  }
+}
+
 export async function streamBatch(
   count: number,
   options: { runScheduler?: boolean; seed?: number; explain?: boolean } = {},
@@ -222,56 +240,108 @@ export async function streamBatch(
     params.set("explain", String(options.explain));
   }
 
-  const response = await fetch(
-    `${API_BASE}/api/dashboard/run-batch/stream?${params}`,
-    { headers: authHeaders(), signal },
-  );
-  if (!response.ok) {
-    throw new Error(`Batch stream failed with status ${response.status}`);
-  }
-  if (!response.body) {
-    throw new Error("Batch stream returned no body");
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let summary: BatchSummary | null = null;
-  let streamError: string | null = null;
-
-  const handleFrame = (raw: string) => {
-    let name = "message";
-    const dataLines: string[] = [];
-    for (const line of raw.split("\n")) {
-      if (line.startsWith("event:")) name = line.slice(6).trim();
-      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-    }
-    if (dataLines.length === 0) return;
-    const payload = JSON.parse(dataLines.join("\n"));
-    if (name === "case") handlers.onCase?.(payload as BatchCaseFrame);
-    else if (name === "summary") summary = payload as BatchSummary;
-    else if (name === "error") streamError = payload?.message ?? "Batch failed";
+  // Our own controller, so a silent stream can be aborted; the caller's
+  // signal (the Cancel button) aborts it too.
+  const controller = new AbortController();
+  signal?.addEventListener("abort", () => controller.abort(), { once: true });
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const resetIdle = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => controller.abort(), STREAM_INACTIVITY_MS);
   };
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    // Frames are separated by a blank line; the tail may be a partial frame.
-    let split = buffer.indexOf("\n\n");
-    while (split !== -1) {
-      handleFrame(buffer.slice(0, split));
-      buffer = buffer.slice(split + 2);
-      split = buffer.indexOf("\n\n");
+  let started = false;
+  try {
+    resetIdle();
+    // POST: starting a batch has side effects.
+    const response = await fetch(
+      `${API_BASE}/api/dashboard/run-batch/stream?${params}`,
+      { method: "POST", headers: authHeaders(), signal: controller.signal },
+    );
+    if (!response.ok) {
+      // The server's reason (e.g. a 422 on the count), not just a status.
+      const detail = await parseErrorDetail(response);
+      throw new BatchStreamError(
+        `Batch stream failed (${response.status}): ${detail}`,
+        false,
+      );
     }
-  }
-  if (buffer.trim()) handleFrame(buffer);
+    if (!response.body) {
+      throw new BatchStreamError("Batch stream returned no body", false);
+    }
 
-  if (streamError) throw new Error(streamError);
-  if (!summary) {
-    throw new Error("Batch stream ended before reporting a summary");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let summary: BatchSummary | null = null;
+    let streamError: string | null = null;
+
+    const handleFrame = (raw: string) => {
+      let name = "message";
+      const dataLines: string[] = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      // A comment-only frame is a heartbeat.
+      if (dataLines.length === 0) return;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(dataLines.join("\n"));
+      } catch {
+        // One malformed frame must not abort a batch that is otherwise fine.
+        console.warn("Skipping a malformed stream frame");
+        return;
+      }
+      if (name === "start" || name === "case") started = true;
+      if (name === "case") handlers.onCase?.(payload as BatchCaseFrame);
+      else if (name === "summary") summary = payload as BatchSummary;
+      else if (name === "error") {
+        streamError =
+          (payload as { message?: string } | null)?.message ?? "Batch failed";
+      }
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      resetIdle();
+      // SSE allows \r\n line endings; normalise before splitting frames.
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      let split = buffer.indexOf("\n\n");
+      while (split !== -1) {
+        handleFrame(buffer.slice(0, split));
+        buffer = buffer.slice(split + 2);
+        split = buffer.indexOf("\n\n");
+      }
+    }
+    if (buffer.trim()) handleFrame(buffer);
+
+    if (streamError) throw new BatchStreamError(streamError, true);
+    if (!summary) {
+      throw new BatchStreamError(
+        "Batch stream ended before reporting a summary",
+        started,
+      );
+    }
+    return summary;
+  } catch (err) {
+    if (err instanceof BatchStreamError) throw err;
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new BatchStreamError(
+        signal?.aborted
+          ? "Batch cancelled"
+          : "The batch stream went silent and was stopped",
+        started,
+      );
+    }
+    throw new BatchStreamError(
+      err instanceof Error ? err.message : "Batch stream failed",
+      started,
+    );
+  } finally {
+    clearTimeout(idle);
   }
-  return summary;
 }
 
 /** Whether a real recovery call would reach Razorpay right now. */

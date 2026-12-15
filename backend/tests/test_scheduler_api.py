@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi.testclient import TestClient
+import pytest
+
+from tests import authed_client
 
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 def _payload(event_id: str, error_code: str = "INSUFFICIENT_FUNDS", amount: int = 149900):
@@ -96,3 +98,23 @@ class TestScheduledEndpoints:
         # Everything already ran; a second pass recovers nothing further.
         assert second["recovered"] == 0
         assert second["amount_recovered"] == 0
+
+
+class TestDemoControlsAreOffInProduction:
+    """Regression: /reset and ?now= returned 200 with ENVIRONMENT=production."""
+
+    @pytest.fixture(autouse=True)
+    def _production(self, monkeypatch):
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "environment", "production")
+
+    def test_reset_is_refused(self) -> None:
+        assert client.post("/api/dashboard/reset").status_code == 403
+
+    def test_the_clock_override_is_refused(self) -> None:
+        resp = client.post("/api/dashboard/run-scheduled", params={"now": "2099-01-01T00:00:00"})
+        assert resp.status_code == 403
+
+    def test_running_due_jobs_on_the_real_clock_still_works(self) -> None:
+        assert client.post("/api/dashboard/run-scheduled").status_code == 200

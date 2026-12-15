@@ -14,7 +14,6 @@ Covers:
 from __future__ import annotations
 
 import json
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -604,6 +603,10 @@ class TestFullDatasetClassification:
             "network_error",
             "bank_decline",
             "authentication_failure",
+            "hard_decline",
+            "limit_exceeded",
+            "checkout_abandoned",
+            "overdue_receivable",
             "unknown",
         }
         assert categories == expected

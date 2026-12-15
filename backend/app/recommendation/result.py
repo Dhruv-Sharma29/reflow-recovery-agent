@@ -39,6 +39,8 @@ class RecommendationFallbackReason(str, Enum):
     INVALID_JSON_RESPONSE = "invalid_json_response"
     INVALID_MODEL_RESPONSE = "invalid_model_response"
     PIPELINE_FAILURE = "pipeline_failure"
+    # finish_reason == "length": the budget ran out mid-answer.
+    TRUNCATED = "truncated"
 
 
 class RecoveryRecommendation(BaseModel):

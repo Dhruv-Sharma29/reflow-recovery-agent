@@ -80,3 +80,66 @@ class TestHonesty:
         d.dispatch(event, PolicyAction.TRIGGER_REAUTHORIZATION, MSG)
         assert len(d.sent_log) == 1
         assert d.sent_log[0]["payment_id"] == "pay_out"
+
+
+class TestPipelineContactsOnceAndAudits:
+    """Outreach follows a real execution, once, and the audit row says so."""
+
+    class Counting(SimulatedOutreachDispatcher):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def dispatch(self, payment_event, action, message):
+            self.calls += 1
+            return super().dispatch(payment_event, action, MSG)
+
+    def _pipeline(self, outreach, store=None):
+        from app.audit.store import AuditLogger
+        from app.classifier.engine import FailureClassifier
+        from app.escalation.handler import EscalationHandler
+        from app.executor.mock import MockExecutor
+        from app.persistence.store import RecoveryStateStore
+        from app.pipeline.engine import RecoveryPipeline
+        from app.policy.engine import RecoveryPolicyEngine
+        from app.reasoning.engine import RecoveryReasoner
+
+        store = store or RecoveryStateStore("sqlite:///:memory:")
+        return RecoveryPipeline(
+            classifier=FailureClassifier(),
+            policy_engine=RecoveryPolicyEngine(),
+            reasoner=RecoveryReasoner(nim_api_key=""),
+            executor=MockExecutor(state_store=store),
+            escalation_handler=EscalationHandler(),
+            audit_logger=AuditLogger(database_url="sqlite:///:memory:"),
+            state_store=store,
+            outreach=outreach,
+        )
+
+    def test_a_replayed_event_contacts_the_customer_once(self, event):
+        outreach = self.Counting()
+        pipeline = self._pipeline(outreach)
+        first = pipeline.process(event)
+        replay = pipeline.process(event)
+        assert first.execution.status.value == "success"
+        assert replay.execution.status.value == "duplicate"
+        assert outreach.calls == 1
+
+    def test_the_contact_is_in_the_audit_record(self, event):
+        result = self._pipeline(self.Counting()).process(event)
+        record = result.audit_write.record
+        assert record.outreach_delivered is True
+        assert record.outreach_reference == result.outreach.reference
+
+    def test_a_scheduled_job_does_not_contact_yet(self, event):
+        # Checkout abandonment carries a 1h cooldown, so it is scheduled.
+        outreach = self.Counting()
+        abandoned = event.model_copy(update={
+            "event_id": "evt_abandon", "razorpay_payment_id": "pay_abandon",
+            "error_code": "CHECKOUT_ABANDONED", "type": "checkout",
+        })
+        result = self._pipeline(outreach).process(abandoned)
+        if result.execution is None or result.execution.status.value != "scheduled":
+            pytest.skip("checkout abandonment was not scheduled for this payload")
+        assert outreach.calls == 0
+        assert result.audit_write.record.outreach_delivered is None

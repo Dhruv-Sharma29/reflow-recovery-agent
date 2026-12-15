@@ -9,11 +9,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.audit.store import AuditLogger
 from app.classifier.engine import FailureClassifier
-from app.classifier.result import ClassificationResult, ClassificationCertainty
 from app.config import settings
 from app.escalation.handler import EscalationHandler
 from app.executor.result import ExecutionStatus
@@ -142,7 +141,7 @@ def _mock_reasoner():
 
 class TestAuditEndpointPagination:
     def test_limit_caps_page_and_reports_total(self):
-        client = TestClient(app)
+        client = authed_client(app)
         for i in range(3):
             client.post("/api/dashboard/process", json={
                 "event_id": f"evt_api_{i}", "razorpay_payment_id": f"pay_api_{i}",

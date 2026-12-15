@@ -5,19 +5,17 @@ deterministic given the prompt structure, but the LLM API is slow and
 expensive. We cache successful explanations keyed by the exact rule
 tuple that fired.
 
-The cache key explicitly excludes PII (customer ID), transient identifiers
-(payment ID, event ID), and amounts.
+The key is a hash of the whole prompt plus model id and prompt version. The
+prompt itself carries no PII, identifiers, amounts or free text.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections import OrderedDict
 from threading import Lock
 
-from app.classifier.result import ClassificationResult
-from app.models.payment_event import FailedTransactionEvent
-from app.policy.result import PolicyDecision
 from app.reasoning.result import ReasoningResult
 
 logger = logging.getLogger(__name__)
@@ -38,32 +36,19 @@ class ExplanationCache:
         self.hits = 0
         self.misses = 0
 
-    def _build_key(
-        self,
-        event: FailedTransactionEvent,
-        classification: ClassificationResult,
-        policy: PolicyDecision,
-    ) -> str:
-        """Build a cache key from the rule tuple.
-        
-        Excludes PII and amounts.
-        """
-        # category is safe; it's a fixed enum. rule_ids map to exact rules.
-        cat = classification.category.value if classification else "unknown"
-        c_rule = classification.rule_id if classification else "unknown"
-        p_rule = policy.rule_id if policy else "unknown"
-        p_act = policy.action.value if policy else "unknown"
-        
-        return f"{cat}:{c_rule}:{p_rule}:{p_act}"
+    @staticmethod
+    def build_key(model_id: str, prompt_version: str, user_prompt: str) -> str:
+        """Hash of everything the model sees, plus which model and prompt.
 
-    def get(
-        self,
-        event: FailedTransactionEvent,
-        classification: ClassificationResult,
-        policy: PolicyDecision,
-    ) -> ReasoningResult | None:
-        """Retrieve a cached explanation if one exists for this rule tuple."""
-        key = self._build_key(event, classification, policy)
+        The prompt carries no amounts, attempt numbers, identifiers or free
+        text, so equal keys really are equal inputs: no explanation written
+        for one customer's details can be served to another.
+        """
+        raw = f"{model_id}\n{prompt_version}\n{user_prompt}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def get(self, key: str) -> ReasoningResult | None:
+        """Retrieve a cached explanation for exactly these inputs."""
         with self._lock:
             if key in self._cache:
                 self.hits += 1
@@ -76,18 +61,10 @@ class ExplanationCache:
             self.misses += 1
             return None
 
-    def put(
-        self,
-        event: FailedTransactionEvent,
-        classification: ClassificationResult,
-        policy: PolicyDecision,
-        result: ReasoningResult,
-    ) -> None:
+    def put(self, key: str, result: ReasoningResult) -> None:
         """Store a successful explanation in the cache."""
         if not result.success or result.is_fallback:
             return
-
-        key = self._build_key(event, classification, policy)
         with self._lock:
             # Store a copy without the from_cache flag set to True
             store_val = result.model_copy()

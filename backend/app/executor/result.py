@@ -42,6 +42,13 @@ class ExecutionResult(BaseModel):
     an exception.
     """
 
+    needs_review: bool = Field(
+        default=False,
+        description=(
+            "Refused by a cap a person should look at (per-payment, per-"
+            "instrument or per-customer), as opposed to a routine refusal"
+        ),
+    )
     status: ExecutionStatus = Field(
         ...,
         description="Overall outcome of the execution attempt",

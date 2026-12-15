@@ -166,3 +166,121 @@ class TestWorker:
         pipeline.process(_event())
 
         assert len(store.list_jobs(status="pending")) == 1
+
+
+class _CountingPipeline:
+    """Stands in for the pipeline: records calls and returns a fixed execution."""
+
+    def __init__(self, status=ExecutionStatus.SUCCESS, amount=0, delay=0.0):
+        self.calls = 0
+        self._lock = __import__("threading").Lock()
+        self._status, self._amount, self._delay = status, amount, delay
+
+    def process(self, event):
+        import time
+        from types import SimpleNamespace
+
+        with self._lock:
+            self.calls += 1
+        time.sleep(self._delay)
+        return SimpleNamespace(
+            execution=SimpleNamespace(status=self._status, amount_recovered=self._amount),
+            classification=None,
+        )
+
+
+def _due_job(store, event_id="evt_due_1"):
+    return store.schedule_job(
+        payment_id=f"pay_{event_id}",
+        event_id=event_id,
+        action="scheduled_retry",
+        next_eligible_at=T0,
+        event_json=_event(event_id).model_dump_json(),
+    )
+
+
+class TestJobClaim:
+    def test_only_one_caller_claims_a_job(self, store):
+        job_id = _due_job(store)
+        assert store.claim_job(job_id) is True
+        assert store.claim_job(job_id) is False
+
+    def test_two_workers_run_a_due_job_once(self, store):
+        import threading
+
+        _due_job(store)
+        pipeline = _CountingPipeline(amount=AMOUNT, delay=0.2)
+        later = T0 + timedelta(hours=1)
+        workers = [
+            threading.Thread(target=run_due_jobs, args=(store, pipeline, later))
+            for _ in range(2)
+        ]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+
+        assert pipeline.calls == 1
+        assert [j["status"] for j in store.list_jobs()] == ["done"]
+
+
+class TestHonestJobStatus:
+    def test_a_sent_link_is_awaiting_capture_not_failed(self, store):
+        """The action went through; the customer simply has not paid yet."""
+        _due_job(store)
+        report = run_due_jobs(store, _CountingPipeline(amount=0), now=T0)
+
+        assert report.awaiting_capture == 1
+        assert report.failed == 0
+        assert store.list_jobs()[0]["status"] == "awaiting_capture"
+
+    def test_a_failed_execution_is_still_failed(self, store):
+        _due_job(store)
+        report = run_due_jobs(
+            store, _CountingPipeline(status=ExecutionStatus.FAILED), now=T0
+        )
+
+        assert report.failed == 1
+        assert store.list_jobs()[0]["status"] == "failed"
+
+
+def test_the_background_worker_runs_due_jobs(store):
+    import time
+
+    from app.scheduler import start_background_worker
+
+    _due_job(store)
+    pipeline = _CountingPipeline(amount=AMOUNT)
+    stop = start_background_worker(store, pipeline, interval_seconds=0.02)
+    try:
+        deadline = time.monotonic() + 2
+        while pipeline.calls == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        stop()
+
+    assert pipeline.calls == 1
+    assert store.list_jobs()[0]["status"] == "done"
+
+
+def test_a_job_left_running_by_a_dead_worker_is_surfaced(store):
+    """It used to stay 'running' forever, invisible to everyone."""
+    job_id = _due_job(store)
+    assert store.claim_job(job_id)
+    store._connection.execute(
+        "UPDATE scheduled_jobs SET updated_at = ? WHERE job_id = ?",
+        ((datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(), job_id),
+    )
+    store._connection.commit()
+
+    report = run_due_jobs(store, _CountingPipeline(), now=T0)
+
+    assert report.stuck == 1
+    assert store.list_jobs()[0]["status"] == "stuck"
+
+
+def test_a_job_running_now_is_left_alone(store):
+    job_id = _due_job(store)
+    assert store.claim_job(job_id)
+    assert run_due_jobs(store, _CountingPipeline(), now=T0).stuck == 0
+    assert store.list_jobs()[0]["status"] == "running"

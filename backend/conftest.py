@@ -22,6 +22,9 @@ live path. An explicit ``DATABASE_URL`` in the environment still wins.
 import os
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+# Settings default to production; the suite opts into the test environment
+# and flips individual tests back to production to prove the gates.
+os.environ.setdefault("ENVIRONMENT", "test")
 
 if os.environ.get("REFLOW_TEST_LIVE_NIM") != "1":
     # Assigned, not setdefault: the point is to override whatever .env holds.

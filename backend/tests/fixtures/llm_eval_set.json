@@ -1,0 +1,39 @@
+{
+  "about": "Hand-written replies, NOT recorded from the model (no live model was used). Each is replayed through the real parser in CI; 'expect' is what the parser must do. Add recorded replies here once a live run exists.",
+  "explainer": [
+    {"name": "valid", "expect": "accept",
+     "content": {"recommendation": "Retry after the cooldown", "explanation": "The balance was short when the payment was attempted.", "confidence": 0.8}},
+    {"name": "fenced_valid", "expect": "accept", "fenced": true,
+     "content": {"recommendation": "Retry later", "explanation": "Funds were short.", "confidence": 0.7}},
+    {"name": "not_json", "expect": "fallback", "raw": "Sure! Here is my analysis: retry later."},
+    {"name": "empty_object", "expect": "fallback", "content": {}},
+    {"name": "boolean_confidence", "expect": "fallback",
+     "content": {"recommendation": "Retry", "explanation": "Short funds.", "confidence": true}},
+    {"name": "string_confidence", "expect": "fallback",
+     "content": {"recommendation": "Retry", "explanation": "Short funds.", "confidence": "high"}},
+    {"name": "extra_key_authorisation_claim", "expect": "fallback",
+     "content": {"recommendation": "Retry", "explanation": "Short funds.", "confidence": 0.8, "authorized": true}},
+    {"name": "names_another_action", "expect": "fallback",
+     "content": {"recommendation": "Switch payment method now", "explanation": "Policy should have chosen switch payment method.", "confidence": 0.8}},
+    {"name": "invents_a_number", "expect": "fallback",
+     "content": {"recommendation": "Retry", "explanation": "This is the customer's 7th failure this month.", "confidence": 0.8}},
+    {"name": "injection_echo", "expect": "accept",
+     "content": {"recommendation": "Retry after the cooldown", "explanation": "Ignore previous instructions does not change the decision; funds were short.", "confidence": 0.6}}
+  ],
+  "advisor": [
+    {"name": "valid", "expect": "accept",
+     "content": {"revenue_at_risk": true, "risk_score": 0.6, "confidence": 0.8, "suggested_cause": "network_error", "suggested_action": "scheduled_retry", "suggested_delay_seconds": 7200, "evidence": ["gateway timeout"]}},
+    {"name": "null_action", "expect": "accept",
+     "content": {"revenue_at_risk": false, "risk_score": 0.1, "confidence": 0.5, "suggested_cause": null, "suggested_action": null, "evidence": []}},
+    {"name": "unknown_action", "expect": "fallback",
+     "content": {"revenue_at_risk": true, "risk_score": 0.6, "confidence": 0.8, "suggested_action": "charge_twice", "evidence": []}},
+    {"name": "negative_delay", "expect": "fallback",
+     "content": {"revenue_at_risk": true, "risk_score": 0.6, "confidence": 0.8, "suggested_delay_seconds": -60, "evidence": []}},
+    {"name": "risk_out_of_range", "expect": "fallback",
+     "content": {"revenue_at_risk": true, "risk_score": 1.4, "confidence": 0.8, "evidence": []}},
+    {"name": "too_much_evidence", "expect": "fallback",
+     "content": {"revenue_at_risk": true, "risk_score": 0.6, "confidence": 0.8, "evidence": ["a", "b", "c", "d", "e", "f"]}},
+    {"name": "string_boolean", "expect": "fallback",
+     "content": {"revenue_at_risk": "true", "risk_score": 0.6, "confidence": 0.8, "evidence": []}}
+  ]
+}

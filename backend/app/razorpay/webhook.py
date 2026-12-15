@@ -32,6 +32,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.config import settings
 from app.models.payment_event import (
     FailedTransactionEvent,
@@ -53,6 +55,19 @@ class WebhookRejected(Exception):
     """The payload is not a trustworthy Razorpay notification."""
 
 
+class NeedsPerson(Exception):
+    """A genuine notification this system must not act on alone.
+
+    Acknowledged to Razorpay (it is not malformed), and recorded as an
+    escalation so it does not disappear.
+    """
+
+    def __init__(self, payment_id: str, reason: str) -> None:
+        super().__init__(reason)
+        self.payment_id = payment_id
+        self.reason = reason
+
+
 def verify_signature(raw_body: bytes, signature: str | None) -> None:
     """Reject anything not signed with the configured webhook secret.
 
@@ -60,7 +75,7 @@ def verify_signature(raw_body: bytes, signature: str | None) -> None:
     as "skip the check" — an endpoint that silently accepts unsigned input
     would let anyone inject payment events into the pipeline.
     """
-    secret = settings.razorpay_webhook_secret
+    secret = settings.razorpay_webhook_secret.get_secret_value()
     if not secret:
         raise WebhookRejected(
             "razorpay_webhook_secret is not configured; refusing to accept "
@@ -94,6 +109,25 @@ def _method(raw: str | None) -> PaymentMethod:
         return PaymentMethod(str(raw or "").lower())
     except ValueError:
         return PaymentMethod.CARD
+
+
+def subscription_event(raw_body: bytes) -> tuple[str, dict[str, Any]] | None:
+    """``(event name, subscription entity)`` for a subscription.* webhook.
+
+    Razorpay puts the entity at payload.subscription.entity for all ten
+    subscription events. None for any other event.
+    """
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError as exc:
+        raise WebhookRejected(f"Body is not valid JSON: {exc}") from exc
+    event_name = str(payload.get("event") or "")
+    if not event_name.startswith("subscription."):
+        return None
+    entity = ((payload.get("payload") or {}).get("subscription") or {}).get("entity")
+    if not isinstance(entity, dict) or not entity.get("id"):
+        raise WebhookRejected(f"{event_name} payload carried no subscription id")
+    return event_name, entity
 
 
 def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
@@ -130,7 +164,21 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
         )
         return None
 
-    error = entity.get("error_code") or entity.get("error_reason") or "UNKNOWN"
+    currency = str(entity.get("currency") or "INR").upper()
+    if currency != "INR":
+        # Policy caps are in paise; acting on another currency would compare
+        # dollars against a rupee cap. Acknowledge so Razorpay stops retrying.
+        logger.warning("Webhook: %s is %s, not INR; needs manual handling", payment_id, currency)
+        raise NeedsPerson(
+            str(payment_id),
+            f"Payment failed in {currency[:8]}, not INR; every cap is in paise, "
+            "so a person must handle it",
+        )
+
+    # Razorpay's samples show these empty or null on some failures, so an
+    # absent code is "UNKNOWN", and the reason is read on its own, not as a
+    # stand-in for the code.
+    error = entity.get("error_code") or "UNKNOWN"
     created = entity.get("created_at")
     timestamp = (
         datetime.fromtimestamp(created, tz=timezone.utc)
@@ -139,6 +187,20 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
     )
 
     notes = entity.get("notes") or {}
+    try:
+        return _build_event(entity, notes, payment_id, error, timestamp)
+    except ValidationError as exc:
+        # 400, not 500: a malformed payload will never succeed on redelivery.
+        raise WebhookRejected(f"payment.failed payload is invalid: {exc.error_count()} error(s)") from exc
+
+
+def _field(entity, name: str) -> str | None:
+    """An optional Razorpay error field: absent, empty or null all mean None."""
+    value = entity.get(name)
+    return str(value)[:64] if value else None
+
+
+def _build_event(entity, notes, payment_id, error, timestamp) -> FailedTransactionEvent:
     return FailedTransactionEvent(
         event_id=f"evt_wh_{payment_id}",
         razorpay_payment_id=str(payment_id),
@@ -150,12 +212,16 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
             else TransactionType.ONE_TIME
         ),
         amount=int(entity.get("amount") or 0),
-        currency=str(entity.get("currency") or "INR"),
+        currency="INR",
         payment_method=_method(entity.get("method")),
-        error_code=str(error),
+        error_code=str(error)[:64],
+        error_reason=_field(entity, "error_reason"),
+        error_source=_field(entity, "error_source"),
+        error_step=_field(entity, "error_step"),
+        # Truncated, not refused: a long gateway message is still a real failure.
         error_description=str(
             entity.get("error_description") or "Reported by Razorpay webhook"
-        ),
+        )[:1024],
         # Self-reported and never trusted: the classifier decides the category
         # from the error code independently.
         failure_category=FailureCategory.UNKNOWN,
@@ -165,6 +231,7 @@ def parse_failed_payment(raw_body: bytes) -> FailedTransactionEvent | None:
             token_id=entity.get("token_id"),
             email=entity.get("email"),
             contact=entity.get("contact"),
+            invoice_id=entity.get("invoice_id") or None,
         ),
         timestamp=timestamp,
     )

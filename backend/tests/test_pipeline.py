@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -82,7 +81,7 @@ def pipeline() -> RecoveryPipeline:
 @pytest.fixture(autouse=True)
 def mock_reasoner(monkeypatch):
     """Mock out reasoner network calls across all tests."""
-    def fake_analyze(self, payment_event, classification, policy_decision):
+    def fake_analyze(self, payment_event, classification, policy_decision, choice=None):
         return ReasoningResult(
             success=True,
             recommendation="Retry recommended",
@@ -188,7 +187,7 @@ class TestPipelineEndToEnd:
 
     def test_8_model_recommends_while_policy_denies(self, pipeline, monkeypatch):
         """8. Model recommends recovery while policy denies → NO execution"""
-        def fake_analyze(self, event, classification, policy_decision):
+        def fake_analyze(self, event, classification, policy_decision, choice=None):
             return ReasoningResult(
                 success=True,
                 recommendation="You should definitely execute",
@@ -210,7 +209,7 @@ class TestPipelineEndToEnd:
 
     def test_9_reasoning_failure_safe_behavior(self, pipeline, monkeypatch):
         """9. Reasoning failure → safe behavior"""
-        def fake_analyze(self, event, classification, policy_decision):
+        def fake_analyze(self, event, classification, policy_decision, choice=None):
             raise ValueError("NIM offline")
         monkeypatch.setattr(RecoveryReasoner, "analyze", fake_analyze)
         
@@ -220,7 +219,8 @@ class TestPipelineEndToEnd:
         # Pipeline catches exception, uses fallback reasoning, STILL executes if policy allowed
         assert result.reasoning.is_fallback is True
         assert result.reasoning.success is False
-        assert "NIM offline" in result.reasoning.error
+        assert "NIM offline" not in result.reasoning.error
+        assert "reference" in result.reasoning.error
         
         assert result.policy_decision.automatic_recovery_allowed is True
         assert result.execution.executed is True

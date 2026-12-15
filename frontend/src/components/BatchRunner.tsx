@@ -6,7 +6,7 @@
  * recovery state only — audit history is append-only and is preserved.
  */
 
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 const MIN_COUNT = 1;
 const MAX_COUNT = 500;
@@ -15,8 +15,12 @@ interface BatchRunnerProps {
   running: boolean;
   onRun: (count: number, runScheduler: boolean, explain: boolean) => void;
   onReset: () => void;
+  /** Stops a running batch; the server then skips what it has not started. */
+  onCancel?: () => void;
   lastRunSeconds?: number | null;
   lastRunCount?: number | null;
+  /** False in production, where the server refuses Reset. */
+  canReset?: boolean;
 }
 
 function clamp(value: number): number {
@@ -40,8 +44,10 @@ export default function BatchRunner({
   running,
   onRun,
   onReset,
+  onCancel,
   lastRunSeconds,
   lastRunCount,
+  canReset = true,
 }: BatchRunnerProps) {
   const [countText, setCountText] = useState("25");
   const [runScheduler, setRunScheduler] = useState(true);
@@ -49,6 +55,17 @@ export default function BatchRunner({
   // off for large batches when they only need the deterministic metrics.
   const [explain, setExplain] = useState(true);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const menuId = useId();
+
+  // Escape closes the options menu, as it would any overlay.
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOptionsOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [optionsOpen]);
 
   return (
     <div className="batch-runner">
@@ -63,13 +80,14 @@ export default function BatchRunner({
           type="button"
           className="btn btn--ghost"
           aria-expanded={optionsOpen}
+          aria-controls={menuId}
           onClick={() => setOptionsOpen((open) => !open)}
           data-testid="run-options-toggle"
         >
           Run options
         </button>
         {optionsOpen && (
-          <div className="batch-runner__menu" role="group" aria-label="Run options">
+          <div id={menuId} className="batch-runner__menu" role="group" aria-label="Run options">
             <label className="batch-runner__check">
               <input
                 type="checkbox"
@@ -95,9 +113,11 @@ export default function BatchRunner({
               Run deferred retries to completion
             </label>
             <p className="batch-runner__note">
-              Off leaves scheduled retries pending, so their money is not
-              counted yet.
+              Off reports scheduled retries as pending and leaves their money
+              uncounted. A demo batch runs in its own sandbox, so those
+              retries end with the run; they never touch real queued work.
             </p>
+            {canReset && (<>
             <button
               type="button"
               className="btn btn--adversarial"
@@ -113,6 +133,7 @@ export default function BatchRunner({
             <p className="batch-runner__note">
               Audit history is append-only and is never cleared.
             </p>
+            </>)}
           </div>
         )}
       </div>
@@ -144,6 +165,16 @@ export default function BatchRunner({
         {running && <span className="btn__spinner" aria-hidden="true" />}
         {running ? "Running…" : "Run batch"}
       </button>
+      {running && onCancel && (
+        <button
+          type="button"
+          className="btn btn--ghost"
+          onClick={onCancel}
+          data-testid="cancel-batch-btn"
+        >
+          Cancel
+        </button>
+      )}
     </div>
   );
 }

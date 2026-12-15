@@ -163,6 +163,37 @@ describe("streamBatch", () => {
     await expect(streamBatch(1)).rejects.toThrow(/502/);
   });
 
+  it("starts a batch with POST, since it has side effects", async () => {
+    mockStream([sse("summary", SUMMARY)]);
+    await streamBatch(1);
+    const init = vi.mocked(fetch).mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("POST");
+  });
+
+  it("reads frames separated by \\r\\n line endings", async () => {
+    const crlf = (event: string, data: unknown) =>
+      `event: ${event}\r\ndata: ${JSON.stringify(data)}\r\n\r\n`;
+    const onCase = vi.fn();
+    mockStream([crlf("case", CASE), crlf("summary", SUMMARY)]);
+    await expect(streamBatch(1, {}, { onCase })).resolves.toEqual(SUMMARY);
+    expect(onCase).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips one malformed frame instead of losing the batch", async () => {
+    mockStream(["event: case\ndata: {not json\n\n", sse("summary", SUMMARY)]);
+    await expect(streamBatch(1)).resolves.toEqual(SUMMARY);
+  });
+
+  it("says the batch had started when the server reports an error", async () => {
+    mockStream([sse("start", { count: 1 }), sse("error", { message: "boom (ref x)" })]);
+    await expect(streamBatch(1)).rejects.toMatchObject({ started: true, message: "boom (ref x)" });
+  });
+
+  it("says it had not started on a failed response", async () => {
+    mockStream([], false, 422);
+    await expect(streamBatch(1)).rejects.toMatchObject({ started: false });
+  });
+
   it("passes the run options through as query parameters", async () => {
     mockStream([sse("summary", SUMMARY)]);
     await streamBatch(7, { runScheduler: false, seed: 42, explain: true });

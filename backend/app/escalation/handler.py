@@ -28,7 +28,7 @@ from app.escalation.result import (
     EscalationTrigger,
 )
 from app.models.payment_event import FailedTransactionEvent, FailureCategory
-from app.policy.result import EscalationReason, PolicyDecision
+from app.policy.result import EscalationReason, PolicyAction, PolicyDecision
 from app.reasoning.result import ReasoningResult
 
 logger = logging.getLogger(__name__)
@@ -303,6 +303,19 @@ class EscalationHandler:
                 EscalationStatus.OPEN,
             )
 
+        # --- A cap stopped the action: a person decides what happens next ---
+        if (
+            execution is not None
+            and execution.status == ExecutionStatus.REJECTED
+            and execution.needs_review
+        ):
+            return (
+                EscalationTrigger.MANUAL_REVIEW,
+                f"Stopped by a cap: {execution.reason}",
+                EscalationSeverity.MEDIUM,
+                EscalationStatus.OPEN,
+            )
+
         # --- Policy requires manual review (e.g. amount cap) ---
         if policy_decision.escalation_reason == EscalationReason.AMOUNT_EXCEEDS_LIMIT:
             return (
@@ -322,6 +335,18 @@ class EscalationHandler:
                 f"Policy requires manual review: {policy_decision.reason}",
                 EscalationSeverity.HIGH,
                 EscalationStatus.OPEN,
+            )
+
+        # --- Deliberately left to someone else (Razorpay's own retries) ---
+        if (
+            policy_decision.action == PolicyAction.NO_ACTION
+            and not policy_decision.escalation_required
+        ):
+            return (
+                None,
+                f"No escalation: {policy_decision.reason}",
+                EscalationSeverity.LOW,
+                EscalationStatus.NOT_REQUIRED,
             )
 
         # --- Policy denies automatic recovery ---

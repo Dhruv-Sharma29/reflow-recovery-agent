@@ -1,6 +1,8 @@
 """Typed dashboard response projections, separate from request orchestration."""
 from pydantic import BaseModel, Field
 from app.audit.result import AuditRecord
+from app.models.payment_event import FailedTransactionEvent
+from app.pipeline.result import PipelineResult
 
 class DashboardResponse(BaseModel):
     """Flattened, frontend-friendly view of a pipeline result.
@@ -141,10 +143,6 @@ class AuditLogResponse(BaseModel):
         default=0, description="Total matching records, ignoring pagination"
     )
 
-
-
-from app.pipeline.result import PipelineResult
-from app.models.payment_event import FailedTransactionEvent
 
 def _pipeline_to_response(result: PipelineResult, event: FailedTransactionEvent | None = None) -> DashboardResponse:
     """Project a PipelineResult into a DashboardResponse.

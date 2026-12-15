@@ -4,8 +4,6 @@ Verifies the 5 key integration demo scenarios exactly as specified.
 """
 
 from datetime import datetime, timezone
-import json
-from pathlib import Path
 
 from app.classifier.engine import FailureClassifier
 from app.escalation.handler import EscalationHandler

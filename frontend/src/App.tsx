@@ -6,7 +6,7 @@
  * here — the UI only displays decisions the pipeline already made.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   getAuditLog,
@@ -19,6 +19,7 @@ import {
   runAb,
   runBatch,
   streamBatch,
+  BatchStreamError,
   runGoldenPath,
 } from "./api/client";
 import Sidebar, { type ViewKey } from "./layout/Sidebar";
@@ -138,6 +139,8 @@ export default function App() {
   const [rzpChecking, setRzpChecking] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  // Aborts the running batch stream (the Cancel button).
+  const batchAbort = useRef<AbortController | null>(null);
   const [lastRun, setLastRun] = useState<{ count: number; seconds: number } | null>(
     null,
   );
@@ -222,18 +225,25 @@ export default function App() {
     setRunning(true);
     setBatchError(null);
     setFeed([]);
+    const controller = new AbortController();
+    batchAbort.current = controller;
     try {
-      // Stream so each case appears as the pipeline finishes with it. If the
-      // browser or a proxy cannot stream, fall back to the plain endpoint —
-      // the summary is identical either way.
+      // Stream so each case appears as the pipeline finishes with it. Fall
+      // back to the plain endpoint only if the stream never started: once
+      // the server has begun a batch, a fallback would run a second,
+      // different one (fresh event ids, duplicate audit rows, model spend).
       let data: BatchSummary;
       try {
         data = await streamBatch(
           count,
           { runScheduler, explain },
           { onCase: (frame) => setFeed((prev) => [...prev, frame]) },
+          controller.signal,
         );
       } catch (streamErr) {
+        const started =
+          streamErr instanceof BatchStreamError && streamErr.started;
+        if (started || controller.signal.aborted) throw streamErr;
         console.warn("Falling back to the non-streaming batch", streamErr);
         setFeed([]);
         data = await runBatch(count, { runScheduler, explain });
@@ -257,6 +267,7 @@ export default function App() {
         err instanceof Error ? err.message : "Failed to run the batch",
       );
     } finally {
+      batchAbort.current = null;
       setRunning(false);
     }
   }
@@ -354,9 +365,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar active={view} onNavigate={setView} />
-
-      <div className="app-main">
+      <a className="skip-link" href="#main">Skip to content</a>
+      <header className="masthead">
+        <Sidebar active={view} onNavigate={setView} />
         <TopBar
           providerModel={provider?.model ?? sample?.reasoning_model ?? null}
           providerConfigured={provider?.configured ?? null}
@@ -364,6 +375,8 @@ export default function App() {
           running={running}
           onRun={handleRun}
           onReset={handleReset}
+          onCancel={() => batchAbort.current?.abort()}
+          canReset={provider?.demo_controls ?? true}
           lastRunSeconds={lastRun?.seconds ?? null}
           lastRunCount={lastRun?.count ?? null}
           // Risk is derived from the audit log, so the ticker keeps its value
@@ -375,8 +388,9 @@ export default function App() {
           }
           recoveryRate={summary?.recovery_rate_of_recoverable ?? null}
         />
+      </header>
 
-        <main className="app-content">
+      <main id="main" className="app-content" tabIndex={-1}>
           {view === "overview" && (
             <Overview
               summary={summary}
@@ -413,8 +427,11 @@ export default function App() {
               onRecheckRazorpay={checkRazorpay}
             />
           )}
-        </main>
-      </div>
+      </main>
+      <footer className="app-footer">
+        Built for the Razorpay Buildathon, Track 03: revenue recovery. Test
+        mode only; no real money moves.
+      </footer>
       <Toaster toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

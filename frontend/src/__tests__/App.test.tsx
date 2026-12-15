@@ -19,6 +19,15 @@ vi.mock("../api/client", () => ({
   }),
   processPayment: vi.fn(),
   runBatch: vi.fn(),
+  streamBatch: vi.fn().mockRejectedValue(new Error("no stream in tests")),
+  BatchStreamError: class BatchStreamError extends Error {
+    readonly started: boolean;
+
+    constructor(message: string, started: boolean) {
+      super(message);
+      this.started = started;
+    }
+  },
   resetState: vi.fn().mockResolvedValue({
     cleared: true,
     recovery_state_cleared: true,
@@ -189,5 +198,28 @@ describe("App", () => {
         /deterministic fallback/i,
       );
     });
+  });
+
+  it("never runs a second batch after the stream has started", async () => {
+    const { BatchStreamError } = await import("../api/client");
+    vi.mocked(api.streamBatch).mockRejectedValueOnce(
+      new BatchStreamError("Batch failed (reference abc)", true),
+    );
+    vi.mocked(api.runBatch).mockClear();
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("run-batch-btn"));
+    expect(await screen.findByText(/Batch failed \(reference abc\)/)).toBeInTheDocument();
+    expect(api.runBatch).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the plain batch when the stream never started", async () => {
+    const { BatchStreamError } = await import("../api/client");
+    vi.mocked(api.streamBatch).mockRejectedValueOnce(
+      new BatchStreamError("Batch stream failed (502): bad gateway", false),
+    );
+    vi.mocked(api.runBatch).mockResolvedValue(SUMMARY);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("run-batch-btn"));
+    await waitFor(() => expect(api.runBatch).toHaveBeenCalled());
   });
 });

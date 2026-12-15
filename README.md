@@ -2,14 +2,11 @@
 
 **A bounded revenue-recovery agent for failed payments and overdue receivables.**
 
-![python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
+[![CI](https://github.com/Dhruv-Sharma29/reflow-recovery-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Dhruv-Sharma29/reflow-recovery-agent/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-852%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-651-1c8a5e)
-![frontend](https://img.shields.io/badge/frontend-201-1c8a5e)
-![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
 Reflow detects revenue at risk, decides what to do about it, and — crucially —
 knows when to stop. A deterministic policy engine is the sole authority on
@@ -38,9 +35,10 @@ captures, so recovery can be measured without touching a gateway. Every result
 carries `simulated: true` until a real gateway is actually contacted.
 
 - **Payment failures** — classified, bounded, retried or refused
-- **Overdue receivables** — a 72-hour chaser rather than a retry
-- **Subscriptions** — mandate status and tokenised charges exist, but there is
-  no subscription-specific policy rule yet
+- **Overdue receivables** — a due-date reminder ladder (T-3, T0, +7, +15, +30 days), then a person
+- **Subscriptions** — left to Razorpay while it retries (T+1 to T+3), taken
+  over as an escalation when Razorpay halts the subscription; an expired,
+  paused or cancelled mandate gets re-authorisation only, never a charge
 - **Checkout abandonment** — a one-hour nudge, capped at two messages
 
 NIM is optional. Without `NIM_API_KEY` the pipeline is fully usable and records
@@ -48,8 +46,16 @@ a deterministic, policy-grounded fallback.
 
 ## API
 
-`GET /health` is public. All `/api/dashboard/*` routes require an `X-API-Key`
-header matching `API_SECRET_KEY`, with access refused if the setting is empty. Only an explicit `ALLOW_UNAUTHENTICATED_DEVELOPMENT=true` together with `ENVIRONMENT=development` permits a local unauthenticated demo.
+`GET /health/live` (also `/health`) and `GET /health/ready` are public; readiness returns 503 when a database, the data directory or a production secret is missing. All `/api/dashboard/*` routes require an `X-API-Key`
+header, with access refused if `API_SECRET_KEY` is empty. Only an explicit `ALLOW_UNAUTHENTICATED_DEVELOPMENT=true` together with `ENVIRONMENT=development` permits a local unauthenticated demo.
+
+Keys come in two tiers, because the frontend's key is public:
+
+- **`API_SECRET_KEY`** (the browser's `VITE_API_KEY`) opens the read routes, synthetic batches, the A/B run, the golden path and `/process` with the mock executor.
+- **`OPERATOR_API_KEY`** is server-only. It is the only key for `/reset`, `/run-scheduled`, `/audit/export` and `/process` with `EXECUTOR_MODE=razorpay_test`. Without it those routes return 503, except in development, where `API_SECRET_KEY` stands in.
+- The Razorpay webhook uses its signature, not a key.
+
+`/process` and `/golden-path` allow 30 calls a minute per client, the batch routes 5, and at most 2 batches run at once. Past that the API answers 429.
 
 ### Recovery
 
@@ -57,11 +63,11 @@ header matching `API_SECRET_KEY`, with access refused if the setting is empty. O
 | --- | --- | --- |
 | `POST` | `/api/dashboard/process` | Process one validated payment event |
 | `POST` | `/api/dashboard/run-batch` | Process N fresh synthetic failures and report measured recovery |
-| `GET` | `/api/dashboard/run-batch/stream` | The same batch as server-sent events, one frame per case |
+| `POST` | `/api/dashboard/run-batch/stream` | The same batch as server-sent events, one frame per case; same 1–500 limit, stops when the client leaves |
 | `POST` | `/api/dashboard/golden-path` | Run a fixed below-cap insufficient-funds event |
-| `POST` | `/api/dashboard/run-scheduled` | Execute deferred retries whose cooldown has elapsed (`?now=` to skip the wait) |
+| `POST` | `/api/dashboard/run-scheduled` | Execute deferred retries whose cooldown has elapsed (`?now=` skips the wait outside production only) |
 | `GET` | `/api/dashboard/scheduled` | List scheduled retry jobs |
-| `POST` | `/api/dashboard/reset` | Clear recovery state for a clean demo. Never clears audit history |
+| `POST` | `/api/dashboard/reset` | Clear recovery state for a clean demo. Never clears audit history. 403 in production |
 
 ### Evidence
 
@@ -72,6 +78,8 @@ header matching `API_SECRET_KEY`, with access refused if the setting is empty. O
 | `GET` | `/api/dashboard/risk` | Revenue-at-risk rollups by merchant, repeat customer, and subscription |
 | `GET` | `/api/dashboard/telemetry` | Recovery, fallback, cache, and latency metrics |
 | `GET` | `/api/dashboard/audit` | Read the append-only audit records |
+| `GET` | `/api/dashboard/metrics` | Request and outcome counters, Prometheus text (operator key) |
+| `GET` | `/api/dashboard/audit/verify` | Recompute the audit hash chain now and report where it breaks, if anywhere |
 | `GET` | `/api/dashboard/audit/export` | Export the audit log as CSV |
 
 ### Integration
@@ -80,7 +88,7 @@ header matching `API_SECRET_KEY`, with access refused if the setting is empty. O
 | --- | --- | --- |
 | `GET` | `/api/dashboard/provider` | NIM provider/model status, without exposing the key |
 | `GET` | `/api/dashboard/razorpay-check` | Whether a real recovery call would reach Razorpay right now |
-| `POST` | `/api/dashboard/webhook/razorpay` | Ingest a live `payment.failed` notification (HMAC-verified) |
+| `POST` | `/webhooks/razorpay` | Ingest `payment.failed` and `subscription.*` notifications (`subscription.halted` opens an escalation). Authenticated by HMAC signature, not `X-API-Key` |
 
 Amounts are in the smallest currency unit — paise for INR. A minimal request:
 
@@ -104,8 +112,12 @@ Amounts are in the smallest currency unit — paise for INR. A minimal request:
 ```
 
 The submitted `failure_category` is part of the schema but is **never trusted**:
-`FailureClassifier` derives the effective category independently from the error
-code.
+`FailureClassifier` derives the effective category independently. It reads
+Razorpay's `error_reason` first: Razorpay's error code is only one of
+`BAD_REQUEST_ERROR`, `GATEWAY_ERROR` or `SERVER_ERROR`, and its docs say to
+branch on reason and source. An unrecognised reason is `unknown` and escalated.
+Events without a reason (the synthetic dataset, manual entry) fall back to the
+error code and then the description.
 
 `run-batch` accepts `count` from 1 to 500, `seed=` for a reproducible batch,
 `run_scheduler=true` to complete deferred retries before measuring, and
@@ -123,7 +135,7 @@ not change the metrics, so it is off by default.
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt   # runtime + test tools; the image installs requirements.txt only
 cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
@@ -188,8 +200,8 @@ API, and valid-but-still-simulated.
 
 For webhooks, set `RAZORPAY_WEBHOOK_SECRET` (a different value from
 `RAZORPAY_KEY_SECRET`) and point the dashboard at
-`POST /api/dashboard/webhook/razorpay`. Left empty, the endpoint refuses every
-request rather than trusting unsigned input.
+`POST /webhooks/razorpay`. Left empty, the endpoint refuses every request
+rather than trusting unsigned input, and a production deployment refuses to start.
 
 ## Tests
 
@@ -199,14 +211,9 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**852 tests**, last verified locally on 2026-09-05:
-
-| Suite | Result |
-| --- | --- |
-| Backend (pytest) | **651 passed**, 2 deselected |
-| Frontend (vitest) | **201 passed** |
-| End-to-end (Playwright) | **14** — 13 pass standalone, all 14 with a backend running |
-| Production build | successful |
+Test counts are not typed into this file: they go stale the moment a test is
+added. The CI badge above shows whether the backend, frontend, end-to-end and
+Docker checks pass on the latest commit, and each job's log has the counts.
 
 One end-to-end test needs a live backend to render the data it measures, and
 skips rather than passing vacuously when there is none. Start the API first to
@@ -217,6 +224,18 @@ fail-closed behaviour, executor idempotency, scheduler behaviour, audit
 persistence and redaction, **audit chain tamper detection**, API validation and
 authentication, webhook signature verification, pipeline integration, dashboard
 rendering, and evaluation metrics.
+
+CI (`.github/workflows/ci.yml`) runs, on every push: ruff and mypy on the
+backend, pytest with a 90% coverage gate, `pip-audit` and `npm audit`, the
+frontend tests and production build, the Playwright suite against a live API,
+and a Docker build that must start and must not contain pytest. To run the
+backend checks locally:
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+ruff check . && mypy app && python -m pytest -q --cov=app --cov-fail-under=90
+```
 
 ## Demo and evaluation
 
@@ -231,12 +250,29 @@ python evaluate.py                     # evaluate both slices
 escalation, unknown-failure escalation, amount-cap escalation, and a simulated
 executor failure. Reports land in `backend/evaluation_results/`.
 
-**Evaluation integrity.** Classification is driven by the structured
-`error_code` — the signal a real Razorpay integration receives — not by
-keyword-matching free text. The generator keeps descriptions independent of the
-classifier's rules, and the held-out slice is re-worded from a disjoint phrase
-pool, so held-out accuracy measures generalisation rather than the dataset
-echoing the classifier back at itself.
+**Evaluation integrity.** Generated events have Razorpay's shape: one of
+`BAD_REQUEST_ERROR`, `GATEWAY_ERROR` or `SERVER_ERROR` plus a documented
+`error_reason`, which is what classification reads. The held-out slice is drawn
+separately from disjoint customers, merchants and wording, not split off the
+same list, and each slice has a `provenance.json` (generator version, git SHA,
+seed, weights) beside it. Classification accuracy is still a lookup of a known
+reason, so it shows the table is complete, not that the classifier generalises.
+
+Outcomes are scored in a simulated world written apart from the policy: success
+depends on the event's true cause, timing and attempt count, with every rate
+swept across a range rather than fixed (see `docs/ARCHITECTURE.md`,
+"Evaluation"). A simulated result measures the agent under those stated
+assumptions, not real-world recovery.
+
+```bash
+cd backend
+python -m app.evaluation.baselines --seeds 30   # B0-B6 on identical events
+```
+
+writes `evaluation_results/baselines.json`: recovered rupees per arm, the
+increment over doing nothing with a bootstrap 95% interval, and McNemar tests.
+Read it with the caveats in `docs/ARCHITECTURE.md`; numbers are not copied
+into this README by hand.
 
 ## Configuration
 
@@ -246,13 +282,17 @@ the ones that change behaviour most:
 | Variable | Effect |
 | --- | --- |
 | `EXECUTOR_MODE` | `mock` (default, offline) or `razorpay_test` |
-| `AUTO_RECOVERY_AMOUNT_LIMIT` | Paise. Above this, escalate — never auto-retry. Default `500000` (₹5,000) |
+| `AUTO_RECOVERY_AMOUNT_LIMIT` | Paise. Above this, escalate — never auto-retry. Default `500000` (₹5,000); refused above `1500000` (₹15,000), the RBI/NPCI limit for debits without extra authentication |
 | `MODEL_ACTION_CHOICE_MIN_CONFIDENCE` | How sure the advisor must be to beat the policy default. Default `0.7`; raise toward 1.0 for pure deterministic policy |
 | `API_SECRET_KEY` | Required for dashboard access; blank keys refuse access by default |
+| `OPERATOR_API_KEY` | Server-only key for reset, the scheduler, audit export and live `/process`; unset switches them off outside development |
+| `RATE_LIMIT_ENABLED` | Default `true`; per-client limits on `/process`, `/golden-path` and batches |
+| `SCHEDULER_INTERVAL_SECONDS` | Default `60`; how often the API runs due scheduled retries. `0` leaves only `/run-scheduled` |
 | `ALLOW_UNAUTHENTICATED_DEVELOPMENT` | Default `false`; local opt-in only when `ENVIRONMENT=development` |
 | `CORS_ALLOW_ORIGINS` | Exact origins, comma-separated, never a wildcard |
 | `NIM_API_KEY` | Optional; without it, reasoning uses the deterministic fallback |
 | `RAZORPAY_WEBHOOK_SECRET` | Required for webhook ingestion; empty means refuse everything |
+| `AUDIT_HMAC_KEY` | Keys the audit hash chain; required in production. Changing it fails verification of earlier records |
 
 Do not commit `.env` files or credentials. The audit logger recursively redacts
 credential-like fields before persistence.
@@ -266,30 +306,38 @@ to `frontend`; `frontend/vercel.json` supplies the rest. Add `VITE_API_BASE`
 (no trailing slash) and `VITE_API_KEY` **before** building — Vite inlines them
 at build time, so changing them later does nothing without a redeploy.
 
-**API → a host with a persistent disk**, *not* Vercel serverless. The audit log
-and idempotency ledger are SQLite files. Serverless filesystems are ephemeral
-and unshared between concurrent invocations, so the append-only trail would be
-lost on every cold start and the same payment could be retried twice — the two
-guarantees this system is built on.
+**API → a long-lived container**, *not* Vercel serverless. The audit log and
+idempotency ledger are SQLite files, so durable state needs a mounted disk.
 
-`backend/Dockerfile` and `backend/render.yaml` deploy to Render's free tier with
-a 1 GB disk at `/data`:
+`backend/Dockerfile` and `backend/render.yaml` deploy to Render's **free** plan.
+Free services cannot attach a disk and have an ephemeral filesystem
+([Render docs](https://render.com/docs/free)), so state is wiped on every
+restart and redeploy. That is fine for the mock-executor demo and not for real
+money; the blueprint's header explains the paid-disk and Postgres options.
 
 1. New → Blueprint → point at `backend/render.yaml`
-2. Set `NIM_API_KEY` and `API_SECRET_KEY`
+2. Set `API_SECRET_KEY` and `RAZORPAY_WEBHOOK_SECRET` (the API will not start in
+   production without them; the blueprint generates `AUDIT_HMAC_KEY`, the third
+   required value) and optionally `NIM_API_KEY`
 3. Set `CORS_ALLOW_ORIGINS` to your Vercel URL
 
-Each Vercel preview deployment is a **separate origin** and will fail CORS
-unless added. Render's free tier also cold-starts in ~20s after idling, which
-exceeds the frontend's default request timeout — warm it before demoing.
+`ENVIRONMENT=production` is set by the blueprint (and is also the default), so
+Reset and the scheduler clock override are disabled there. Each Vercel preview
+deployment is a **separate origin** and will fail CORS unless added. Render
+spins a free service down after 15 minutes idle and documents roughly a minute
+to wake, which exceeds the frontend's request timeout, so warm it before demoing.
 
 | Where | Variable | Purpose |
 | --- | --- | --- |
 | Vercel | `VITE_API_BASE` | Deployed API origin, no trailing slash |
 | Vercel | `VITE_API_KEY` | Must match `API_SECRET_KEY`; public, not a secret |
-| API | `DATABASE_URL` | `sqlite:////data/recovery.db` on the mounted disk |
+| API | `DATABASE_URL` | `sqlite:////tmp/recovery.db` (ephemeral) on free; a mounted disk path on paid |
+| API | `ENVIRONMENT` | `production` (default), `development` or `test` |
+| API | `RAZORPAY_WEBHOOK_SECRET` | Required in production |
+| API | `AUDIT_HMAC_KEY` | Required in production; the blueprint generates it |
 | API | `CORS_ALLOW_ORIGINS` | Comma-separated allowlist |
-| API | `API_SECRET_KEY` | Protects every dashboard route |
+| API | `API_SECRET_KEY` | Demo tier: protects every dashboard route |
+| API | `OPERATOR_API_KEY` | Optional, server-only: operator routes |
 | API | `NIM_API_KEY` | Optional |
 
 Any host running a container with a mounted volume works the same way. For true
@@ -318,7 +366,8 @@ serverless, `app/audit/store.py` and `app/persistence/store.py` are raw
 │   │   ├── recommendation/ # Nemotron advisor and fallback
 │   │   ├── reasoning/      # Nemotron explainer and fallback
 │   │   ├── scheduler/      # deferred retry worker
-│   │   ├── dashboard.py    # FastAPI dashboard endpoints
+│   │   ├── api/            # routes: recovery, admin, demo, reports, webhooks
+│   │   ├── services.py     # stores and pipelines, injected into routes
 │   │   └── main.py         # FastAPI application
 │   ├── tests/
 │   ├── evaluate.py

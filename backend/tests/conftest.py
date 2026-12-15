@@ -1,21 +1,17 @@
 import pytest
-from app.main import app
-from app.auth import get_api_key
 
-# We can also configure a dummy key in settings
 from app.config import settings
-settings.api_secret_key = "test-key"
+from tests import TEST_API_KEY, TEST_OPERATOR_KEY
 
-from fastapi.testclient import TestClient
-
-# Monkeypatch TestClient to inject the API key header
-original_init = TestClient.__init__
-
-def patched_init(self, *args, **kwargs):
-    original_init(self, *args, **kwargs)
-    self.headers["X-API-Key"] = "test-key"
-
-TestClient.__init__ = patched_init
+# Clients are NOT authenticated implicitly: use tests.authed_client(app) for
+# dashboard routes, so a plain TestClient really proves the unauthenticated path.
+settings.api_secret_key = TEST_API_KEY
+settings.operator_api_key = TEST_OPERATOR_KEY
+# Suites make hundreds of calls from one client; tests that check the limits
+# turn them back on.
+settings.rate_limit_enabled = False
+# Tests run the scheduler explicitly; a background pass would race them.
+settings.scheduler_interval_seconds = 0
 
 
 @pytest.fixture(autouse=True)

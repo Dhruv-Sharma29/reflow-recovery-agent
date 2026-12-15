@@ -52,9 +52,10 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.errors import reference
 from app.executor.base import ExecOutcome, RecoveryExecutor, compute_idempotency_key
 from app.models.payment_event import FailedTransactionEvent, RazorpayContext
-from app.policy.result import PolicyAction, PolicyDecision
+from app.policy.result import CHARGE_ACTIONS, PolicyAction, PolicyDecision
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +71,7 @@ _REFERENCE_MAX = 40
 
 # Actions that move money without the customer present. Only these may charge
 # a saved mandate.
-_CHARGE_ACTIONS: frozenset[PolicyAction] = frozenset(
-    {
-        PolicyAction.SCHEDULED_RETRY,
-        PolicyAction.IMMEDIATE_RETRY,
-    }
-)
+_CHARGE_ACTIONS = CHARGE_ACTIONS
 
 # Actions whose whole point is to ask the customer to act. These become a
 # payment link that Razorpay delivers.
@@ -88,6 +84,22 @@ _LINK_ACTIONS: frozenset[PolicyAction] = frozenset(
         PolicyAction.SEND_CHECKOUT_LINK,
     }
 )
+
+
+def _is_reused_reference(status_code: int, description: str) -> bool:
+    """Razorpay's 400 for a payment-link reference id that was already used.
+
+    Razorpay documents it as "An existing reference id has been passed." The
+    exact API wording was not confirmed, so this matches the reference id plus
+    "existing" or "already", which leaves out the other reference-id 400
+    (length over 40).
+    """
+    text = description.lower().replace("_", " ")
+    return (
+        status_code == 400
+        and "reference id" in text
+        and ("existing" in text or "already" in text)
+    )
 
 
 def _not_attempted(reason: str) -> ExecOutcome:
@@ -352,7 +364,7 @@ class RazorpayTestExecutor(RecoveryExecutor):
             response = self._client.post(
                 f"{_API_ROOT}{path}",
                 json=body,
-                auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                auth=(settings.razorpay_key_id, settings.razorpay_key_secret.get_secret_value()),
             )
             response.raise_for_status()
             return response.json(), None
@@ -372,6 +384,19 @@ class RazorpayTestExecutor(RecoveryExecutor):
                 path,
                 payment_id,
             )
+            if path == "/payment_links" and _is_reused_reference(
+                exc.response.status_code, str(detail or "")
+            ):
+                # Our reference is the idempotency key, so this link was
+                # already created by an earlier attempt. Not a failure.
+                return {}, ExecOutcome(
+                    success=False,
+                    error=f"Razorpay already has this payment link: {detail}",
+                    payment_status=None,
+                    amount_recovered=0,
+                    simulated=False,
+                    duplicate=True,
+                )
             return {}, ExecOutcome(
                 success=False,
                 error=(
@@ -418,7 +443,7 @@ class RazorpayTestExecutor(RecoveryExecutor):
             )
             return {}, ExecOutcome(
                 success=False,
-                error=f"Unexpected Razorpay error on {path}: {exc}",
+                error=reference(f"Razorpay {path}", exc),
                 payment_status="failed",
                 amount_recovered=0,
                 simulated=False,

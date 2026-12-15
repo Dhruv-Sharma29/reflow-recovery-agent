@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.errors import reference
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ def check_credentials(timeout: float = 10.0) -> dict[str, Any]:
     """
     now = datetime.now(timezone.utc).isoformat()
     key_id = settings.razorpay_key_id
-    key_secret = settings.razorpay_key_secret
+    key_secret = settings.razorpay_key_secret.get_secret_value()
 
     base: dict[str, Any] = {
         "executor_mode": settings.executor_mode,
@@ -118,7 +119,7 @@ def check_credentials(timeout: float = 10.0) -> dict[str, Any]:
             **base,
             "status": "error",
             "reachable": False,
-            "detail": f"Unexpected error contacting Razorpay: {exc}",
+            "detail": reference("Contacting Razorpay", exc),
         }
 
     if response.status_code == 200:

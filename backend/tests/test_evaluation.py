@@ -11,7 +11,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from app.evaluation.harness import Evaluator, EvaluationReport
+from app.evaluation.harness import Evaluator
 from app.models.payment_event import FailedTransactionEvent, FailureCategory
 from app.pipeline.engine import RecoveryPipeline
 from app.policy.result import PolicyAction
@@ -282,7 +282,7 @@ class TestEvaluationHarness:
         # We just need to mock the Reasoner to prevent live NIM calls.
         with patch("app.reasoning.engine.RecoveryReasoner.analyze") as mock_reasoning:
             mock_reasoning.return_value = MagicMock(success=True)
-            report = evaluator.evaluate("Test", file_path)
+            evaluator.evaluate("Test", file_path)
             
         # The execution reason should reflect that it used the mock executor
         # Or if it was immediately retried

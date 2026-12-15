@@ -47,7 +47,7 @@ export default function RecoveryActions({ actions }: RecoveryActionsProps) {
 
   return (
     <section className="card" data-testid="recovery-actions">
-      <h2 className="card-title">Recovery Actions</h2>
+      <h2 className="card-title">Recovery actions</h2>
       <div className="ai-card__grid">
         {tiles.map((tile) => (
           <div key={tile.testId} className="ai-metric">

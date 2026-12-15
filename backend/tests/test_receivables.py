@@ -7,7 +7,7 @@ human when reminders run out, and the same amount cap.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -56,16 +56,26 @@ class TestPolicy:
         assert d.action is PolicyAction.SEND_PAYMENT_REMINDER
         assert d.automatic_recovery_allowed is True
 
-    def test_reminders_wait_72h_so_chasing_is_not_harassment(self):
-        _, d = _decide(_invoice())
-        assert d.cooldown_seconds == 259_200
+    def test_reminders_follow_the_due_date_ladder(self):
+        """T-3, T0, +7, +15, +30 days from the due date."""
+        from app.policy.engine import RECEIVABLE_LADDER_DAYS
 
-    def test_reminders_are_capped(self):
+        due = datetime(2026, 9, 10, tzinfo=timezone.utc)
+        for rung, days in enumerate(RECEIVABLE_LADDER_DAYS, start=1):
+            _, d = _decide(_invoice(attempt=rung).model_copy(update={"due_date": due}))
+            assert d.not_before == due + timedelta(days=days)
+
+    def test_five_reminders_then_a_person(self):
         _, d = _decide(_invoice())
-        assert d.max_retries_for_category == 3
+        assert d.max_retries_for_category == 5
+
+    def test_reminders_are_exempt_from_the_global_cap(self):
+        """The cap limits money movement; a reminder only asks."""
+        _, d = _decide(_invoice(attempt=4))
+        assert d.action is PolicyAction.SEND_PAYMENT_REMINDER
 
     def test_escalates_to_a_human_once_reminders_run_out(self):
-        _, d = _decide(_invoice(attempt=5))
+        _, d = _decide(_invoice(attempt=6))
         assert d.automatic_recovery_allowed is False
         assert d.action is PolicyAction.ESCALATE
 
@@ -83,3 +93,15 @@ class TestOutreach:
         )
         assert r.attempted is True
         assert r.delivered is True
+
+
+def test_no_charging_category_promises_more_than_the_global_cap():
+    """Config above the cap would never run; the module refuses to load it.
+    Reminder-only categories are exempt: the cap limits money movement."""
+    from app.policy.engine import _CATEGORY_POLICIES, MAX_AUTOMATED_EXECUTIONS, _can_charge
+
+    assert all(
+        c.max_retries <= MAX_AUTOMATED_EXECUTIONS
+        for c in _CATEGORY_POLICIES.values()
+        if _can_charge(c)
+    )

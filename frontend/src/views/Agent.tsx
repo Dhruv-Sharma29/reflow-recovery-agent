@@ -211,7 +211,11 @@ export default function Agent({
           <section className="card agent__recovered">
             <h2 className="card-title">Measured result</h2>
             <p>
-              <span className="agent__recovered-value data-mono">
+              <span
+                className={`agent__recovered-value data-mono${
+                  (result.amount_recovered ?? 0) > 0 ? " agent__recovered-value--positive" : ""
+                }`}
+              >
                 {formatRupees(result.amount_recovered ?? 0)}
               </span>{" "}
               recovered · payment {result.payment_status ?? "not attempted"}

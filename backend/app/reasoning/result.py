@@ -31,6 +31,8 @@ class FallbackReason(str, Enum):
     INVALID_JSON_RESPONSE = "invalid_json_response"
     MODEL_UNAVAILABLE = "model_unavailable"
     POLICY_DECISION_MISSING = "policy_decision_missing"
+    # finish_reason == "length": the budget ran out mid-answer.
+    TRUNCATED = "truncated"
 
 
 class ReasoningResult(BaseModel):

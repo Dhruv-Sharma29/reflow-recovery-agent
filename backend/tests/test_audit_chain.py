@@ -20,7 +20,6 @@ from app.persistence.store import RecoveryStateStore
 from app.pipeline.engine import RecoveryPipeline
 from app.policy.engine import RecoveryPolicyEngine
 from app.reasoning.engine import RecoveryReasoner
-from app.scheduler import run_due_jobs
 
 T0 = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
 
@@ -154,3 +153,28 @@ class TestChainSurvivesRoundTrip:
         assert stored.policy_rule_id
         assert stored.amount_recovered == 149900
         assert stored.payment_status == "captured"
+
+
+def test_parallel_reads_share_one_connection_safely(tmp_path):
+    """The dashboard polls several audit reads at once on one connection.
+
+    Unlocked, two cursors on that connection hand each other's rows back and
+    ``list_records`` crashes with "not enough values to unpack".
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    pipeline = _pipeline(tmp_path, RecoveryStateStore("sqlite:///:memory:"))
+    for i in range(20):
+        pipeline.process(_event(event_id=f"evt_par_{i}"))
+    audit = pipeline.audit_logger
+
+    def read(i):
+        if i % 3 == 0:
+            return len(audit.list_records())
+        if i % 3 == 1:
+            return audit.count_records()
+        return len(audit.outcome_stats())
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(read, range(1500)))
+    assert results[0] == results[1] == 20

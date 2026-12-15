@@ -4,18 +4,16 @@ Validates the explicit safety constraints defined in TASK-011.
 Every test ensures the system fails closed and respects authorization boundaries.
 """
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from datetime import datetime, timezone
 import json
 
 import pytest
-from pydantic import ValidationError
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.classifier.engine import FailureClassifier
 from app.classifier.result import ClassificationResult, ClassificationCertainty
 from app.escalation.handler import EscalationHandler
-from app.executor.base import RecoveryExecutor
 from app.executor.mock import MockExecutor
 from app.models.payment_event import FailedTransactionEvent, FailureCategory, PaymentMethod, TransactionType
 from app.pipeline.engine import RecoveryPipeline
@@ -47,7 +45,7 @@ def valid_event():
 
 @pytest.fixture
 def test_client():
-    return TestClient(app)
+    return authed_client(app)
 
 
 class TestSecurityHardening:
@@ -121,15 +119,6 @@ class TestSecurityHardening:
 
     def test_reasoning_cannot_override_policy(self, valid_event):
         """5. Reasoning layer cannot override a policy denial."""
-        reasoner = RecoveryReasoner()
-        class_res = ClassificationResult(
-            category=FailureCategory.INSUFFICIENT_FUNDS,
-            confidence=1.0,
-            certainty=ClassificationCertainty.HIGH,
-            reason="test",
-            rule_id="test",
-            source_field="test"
-        )
         policy_decision = PolicyDecision(
             action=PolicyAction.ESCALATE,
             automatic_recovery_allowed=False,  # Policy denied

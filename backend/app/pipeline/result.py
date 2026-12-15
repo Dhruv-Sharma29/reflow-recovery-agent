@@ -13,7 +13,6 @@ from app.audit.result import AuditOutcome, AuditWriteResult
 from app.classifier.result import ClassificationResult
 from app.escalation.result import EscalationResult
 from app.executor.result import ExecutionResult
-from app.models.payment_event import FailedTransactionEvent
 from app.outreach.dispatcher import OutreachResult
 from app.policy.result import PolicyDecision
 from app.recommendation.result import RecoveryRecommendation

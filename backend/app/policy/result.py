@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -26,6 +27,25 @@ class PolicyAction(str, Enum):
     ESCALATE = "escalate"
     NO_ACTION = "no_action"
 
+
+
+# Actions that move money without the customer present (a saved-mandate
+# charge). Every other executable action asks the customer to act.
+# Actions that ask the customer to act; each one messages them (Razorpay
+# delivers the link, and outreach follows only these).
+CUSTOMER_ACTIONS: frozenset[PolicyAction] = frozenset(
+    {
+        PolicyAction.TRIGGER_REAUTHORIZATION,
+        PolicyAction.RESEND_AUTH_PROMPT,
+        PolicyAction.SWITCH_PAYMENT_METHOD,
+        PolicyAction.SEND_PAYMENT_REMINDER,
+        PolicyAction.SEND_CHECKOUT_LINK,
+    }
+)
+
+CHARGE_ACTIONS: frozenset[PolicyAction] = frozenset(
+    {PolicyAction.SCHEDULED_RETRY, PolicyAction.IMMEDIATE_RETRY}
+)
 
 class EscalationReason(str, Enum):
     """Why a transaction was escalated instead of auto-recovered."""
@@ -126,6 +146,13 @@ class PolicyDecision(BaseModel):
     amount_limit: int = Field(
         ...,
         description="Configured automatic recovery amount limit in paise",
+    )
+    not_before: datetime | None = Field(
+        default=None,
+        description=(
+            "Earliest time the action may run, when policy fixes a date rather "
+            "than a cooldown (the receivables ladder)"
+        ),
     )
     recommendation_status: RecommendationStatus = Field(
         default=RecommendationStatus.UNAVAILABLE,

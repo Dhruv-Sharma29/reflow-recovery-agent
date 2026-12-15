@@ -15,6 +15,7 @@ This component NEVER:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -26,10 +27,12 @@ from typing import Any
 from app.audit.result import AuditOutcome, AuditRecord, AuditWriteResult
 from app.classifier.result import ClassificationResult
 from app.config import settings
+from app.errors import reference
+from app.db import connect, resolve_sqlite_path
 from app.escalation.result import EscalationResult, EscalationStatus
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
-from app.policy.result import PolicyDecision
+from app.policy.result import PolicyAction, PolicyDecision
 from app.recommendation.result import ApprovedPaymentHistory, RecoveryRecommendation
 from app.reasoning.result import ReasoningResult
 
@@ -47,6 +50,32 @@ CREATE TABLE IF NOT EXISTS audit_log (
     record_hash TEXT NOT NULL
 )
 """
+
+# Defence against the application's own bugs and casual edits: the database
+# itself refuses to change a written record. Anyone holding the file can drop
+# these, which is what the keyed hash chain is for.
+_APPEND_ONLY_TRIGGERS_SQL = (
+    "CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log "
+    "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log "
+    "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+)
+
+
+def chain_hash(previous_hash: str | None, payload: str) -> str:
+    """Hash one record onto the chain.
+
+    With ``AUDIT_HMAC_KEY`` set this is HMAC-SHA256, so someone who can write
+    the database file still cannot recompute a valid chain after editing it.
+    Without a key it is plain SHA-256: it catches edits, but not a rewrite
+    that recomputes every hash.
+    """
+    message = (previous_hash or "").encode("utf-8") + payload.encode("utf-8")
+    key = settings.audit_hmac_key.get_secret_value()
+    if key:
+        return hmac.new(key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hashlib.sha256(message).hexdigest()
+
 
 _INSERT_SQL = """
 INSERT INTO audit_log (audit_id, recorded_at, event_id, payment_id, payload, previous_hash, record_hash)
@@ -76,27 +105,6 @@ _SECRET_VALUE_PATTERNS = (
 _REDACTED = "[REDACTED]"
 
 
-def resolve_sqlite_path(database_url: str) -> str:
-    """Map a SQLAlchemy-style sqlite URL to a sqlite3 path."""
-    url = (database_url or "").strip()
-    if not url:
-        return ":memory:"
-    if url in {":memory:", "sqlite://", "sqlite:///:memory:"}:
-        return ":memory:"
-    prefix = "sqlite:///"
-    if url.startswith(prefix):
-        path = url[len(prefix) :]
-        if path == ":memory:":
-            return ":memory:"
-        return path
-    if url.startswith("sqlite://"):
-        rest = url[len("sqlite://") :]
-        if rest.startswith("/") and not rest.startswith("///"):
-            return rest
-        return rest or ":memory:"
-    return url
-
-
 def _looks_secret_key(key: str) -> bool:
     lowered = key.lower()
     return any(fragment in lowered for fragment in _SECRET_KEY_FRAGMENTS)
@@ -120,19 +128,36 @@ def redact_secrets(value: Any, key: str | None = None) -> Any:
 
 # Domain separator. This makes the reference stable across restarts so
 # repeat failures can be grouped, while keeping the raw id out of storage.
-# It is a pseudonym, not an anonymisation: the customer id space is small,
-# so treat customer_ref as sensitive, just less so than the id itself.
 _CUSTOMER_REF_SALT = "reflow.audit.customer_ref.v1"
 
 
 def _pseudonymise(customer_id: str | None) -> str | None:
-    """Stable, non-reversible-at-a-glance reference for a customer."""
+    """Stable reference for a customer that cannot be reversed without the key.
+
+    Keyed with ``AUDIT_HMAC_KEY`` (domain-separated from the chain hash). An
+    unkeyed hash of a small id space is reversible by trying every id, so
+    without the key (local development only) this is a pseudonym in name only.
+    """
     if not customer_id:
         return None
-    digest = hashlib.sha256(
-        f"{_CUSTOMER_REF_SALT}:{customer_id}".encode("utf-8")
-    ).hexdigest()
+    message = f"{_CUSTOMER_REF_SALT}:{customer_id}".encode("utf-8")
+    key = settings.audit_hmac_key.get_secret_value()
+    if key:
+        digest = hmac.new(key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    else:
+        digest = hashlib.sha256(message).hexdigest()
     return f"cref_{digest[:16]}"
+
+
+def _wilson(successes: int, n: int, z: float = 1.96) -> dict[str, float]:
+    """95% Wilson score interval for a success rate."""
+    if n == 0:
+        return {"ci_low": 0.0, "ci_high": 1.0}
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / denom
+    return {"ci_low": round(max(0.0, centre - half), 3), "ci_high": round(min(1.0, centre + half), 3)}
 
 
 def _scheduled_for(execution: ExecutionResult) -> str | None:
@@ -169,6 +194,13 @@ def derive_outcome(
         return AuditOutcome.EXECUTION_FAILED
     if execution is not None and execution.status == ExecutionStatus.SUCCESS and execution.executed:
         return AuditOutcome.RECOVERED
+    if (
+        policy_decision is not None
+        and policy_decision.action == PolicyAction.NO_ACTION
+        and not policy_decision.escalation_required
+    ):
+        # Left to Razorpay's own retries: nothing was denied.
+        return AuditOutcome.RECORDED
     if policy_decision is not None and not policy_decision.automatic_recovery_allowed:
         return AuditOutcome.DENIED
     return AuditOutcome.RECORDED
@@ -187,10 +219,17 @@ class AuditLogger:
             database_url if database_url is not None else settings.database_url
         )
         self._path = resolve_sqlite_path(self._database_url)
-        self._connection = sqlite3.connect(self._path, check_same_thread=False)
+        self._connection = connect(self._database_url)
         self._lock = threading.Lock()
         self._connection.execute(_CREATE_TABLE_SQL)
+        for statement in _APPEND_ONLY_TRIGGERS_SQL:
+            self._connection.execute(statement)
         self._connection.commit()
+
+    def ping(self) -> bool:
+        """The connection answers a trivial query (readiness check)."""
+        with self._lock:
+            return self._connection.execute("SELECT 1").fetchone() == (1,)
 
     @property
     def database_url(self) -> str:
@@ -234,18 +273,16 @@ class AuditLogger:
             payload_str = json.dumps(payload, sort_keys=True)
 
             with self._lock:
+                # The chain head and the new row in one write transaction, so a
+                # second process cannot link to the same previous hash.
+                self._connection.execute("BEGIN IMMEDIATE")
                 cursor = self._connection.execute(
                     "SELECT record_hash FROM audit_log ORDER BY rowid DESC LIMIT 1"
                 )
                 row = cursor.fetchone()
                 previous_hash = row[0] if row else None
 
-                # Compute current hash
-                hasher = hashlib.sha256()
-                if previous_hash:
-                    hasher.update(previous_hash.encode("utf-8"))
-                hasher.update(payload_str.encode("utf-8"))
-                record_hash = hasher.hexdigest()
+                record_hash = chain_hash(previous_hash, payload_str)
 
                 self._connection.execute(
                     _INSERT_SQL,
@@ -269,7 +306,7 @@ class AuditLogger:
             return AuditWriteResult(
                 recorded=False,
                 audit_id=None,
-                error=str(exc),
+                error=reference("Audit write", exc),
                 authorizes_recovery=False,
                 record=None,
             )
@@ -298,16 +335,17 @@ class AuditLogger:
             "FROM audit_log ORDER BY rowid"
         )
         try:
-            rows = self._connection.execute(sql).fetchall()
+            rows = self._read(sql)
         except sqlite3.Error as exc:  # noqa: BLE001
             logger.warning("Audit chain verification failed: %s", exc)
             return {
                 "valid": False,
                 "records_checked": 0,
                 "broken_at": None,
-                "reason": f"Could not read the audit log: {exc}",
+                "reason": reference("Reading the audit log", exc),
             }
 
+        keyed = bool(settings.audit_hmac_key.get_secret_value())
         expected_previous: str | None = None
         for index, (_rowid, audit_id, payload, previous_hash, record_hash) in enumerate(
             rows
@@ -317,6 +355,7 @@ class AuditLogger:
             if previous_hash != expected_previous:
                 return {
                     "valid": False,
+                    "keyed": keyed,
                     "records_checked": index,
                     "broken_at": audit_id,
                     "reason": (
@@ -325,24 +364,23 @@ class AuditLogger:
                     ),
                 }
 
-            hasher = hashlib.sha256()
-            if previous_hash:
-                hasher.update(previous_hash.encode("utf-8"))
-            hasher.update(payload.encode("utf-8"))
-            if hasher.hexdigest() != record_hash:
+            if chain_hash(previous_hash, payload) != record_hash:
                 return {
                     "valid": False,
+                    "keyed": keyed,
                     "records_checked": index,
                     "broken_at": audit_id,
                     "reason": (
                         "Stored hash does not match the payload — this "
-                        "record has been edited since it was written."
+                        "record has been edited since it was written, or was "
+                        "written under a different AUDIT_HMAC_KEY."
                     ),
                 }
             expected_previous = record_hash
 
         return {
             "valid": True,
+            "keyed": keyed,
             "records_checked": len(rows),
             "broken_at": None,
             "reason": (
@@ -378,7 +416,7 @@ class AuditLogger:
         ORDER BY attempts DESC
         """
         try:
-            rows = self._connection.execute(sql, (min_observations,)).fetchall()
+            rows = self._read(sql, (min_observations,))
         except sqlite3.Error as exc:  # noqa: BLE001
             # Statistics are an optimisation. Losing them must never stop a
             # payment being recovered.
@@ -391,6 +429,10 @@ class AuditLogger:
                 "recovered": row[2],
                 "attempts": row[3],
                 "success_rate": round(row[2] / row[3], 3) if row[3] else 0.0,
+                # A rate from 3 observations means little; say how little.
+                # Beta(1, 1) posterior mean and a 95% Wilson interval.
+                "posterior_mean": round((row[2] + 1) / (row[3] + 2), 3),
+                **_wilson(row[2], row[3]),
             }
             for row in rows
         ]
@@ -424,12 +466,34 @@ class AuditLogger:
             sql += " LIMIT -1 OFFSET ?"
             params.append(int(offset))
 
-        cursor = self._connection.execute(sql, params)
         records: list[AuditRecord] = []
-        for (payload,) in cursor.fetchall():
+        for (payload,) in self._read(sql, params):
             data = json.loads(payload)
             records.append(AuditRecord.model_validate(data))
         return records
+
+    def telemetry_totals(self) -> dict[str, float]:
+        """Totals for /telemetry, aggregated in SQL rather than by loading and
+        re-parsing every record on each request."""
+        rows = self._read(
+            """
+            SELECT
+                COUNT(*),
+                SUM(json_extract(payload, '$.final_outcome') = 'recovered'),
+                SUM(json_extract(payload, '$.reasoning_is_fallback') IS NOT NULL),
+                SUM(json_extract(payload, '$.reasoning_is_fallback') = 1),
+                AVG(json_extract(payload, '$.recommendation_latency_ms'))
+            FROM audit_log
+            """
+        )
+        total, recovered, reasoned, fallback, latency = rows[0] if rows else (0, 0, 0, 0, None)
+        return {
+            "total": int(total or 0),
+            "recovered": int(recovered or 0),
+            "reasoned": int(reasoned or 0),
+            "fallback": int(fallback or 0),
+            "average_latency_ms": float(latency or 0.0),
+        }
 
     def count_records(self, *, outcome: str | None = None) -> int:
         """Return the total number of audit rows (optionally filtered)."""
@@ -438,8 +502,8 @@ class AuditLogger:
         if outcome is not None:
             sql += " WHERE json_extract(payload, '$.final_outcome') = ?"
             params.append(outcome)
-        row = self._connection.execute(sql, params).fetchone()
-        return int(row[0]) if row else 0
+        rows = self._read(sql, params)
+        return int(rows[0][0]) if rows else 0
 
     def get_approved_payment_history(
         self, customer_id: str, *, limit: int = 5
@@ -507,15 +571,20 @@ class AuditLogger:
         # Write header
         writer.writerow(["rowid", "audit_id", "recorded_at", "event_id", "payment_id", "previous_hash", "record_hash", "final_outcome"])
 
-        cursor = self._connection.execute(
+        for row in self._read(
             "SELECT rowid, audit_id, recorded_at, event_id, payment_id, previous_hash, record_hash, json_extract(payload, '$.final_outcome') "
             "FROM audit_log ORDER BY rowid ASC"
-        )
-
-        for row in cursor.fetchall():
+        ):
             writer.writerow(row)
 
         return output.getvalue()
+
+    def _read(self, sql: str, params: Any = ()) -> list[Any]:
+        # One connection is shared by every request thread, so reads take the
+        # write lock too: two cursors at once on one sqlite3 connection return
+        # each other's rows (seen as a 500 when the dashboard polls in parallel).
+        with self._lock:
+            return self._connection.execute(sql, params).fetchall()
 
     def close(self) -> None:
         self._connection.close()
@@ -542,6 +611,11 @@ class AuditLogger:
         customer_ref = None
         transaction_type = None
         mandate_status = None
+        if payment_event is None and escalation is not None:
+            # An escalation with no payment behind it, e.g. a halted
+            # subscription: name it by the ids the escalation carries.
+            event_id = escalation.event_id
+            payment_id = escalation.payment_id
         if isinstance(payment_event, FailedTransactionEvent):
             event_id = payment_event.event_id
             payment_id = payment_event.razorpay_payment_id
@@ -706,4 +780,10 @@ class AuditLogger:
             reasoning_is_fallback=(
                 reasoning.is_fallback if reasoning is not None else None
             ),
+            action_source=(extra or {}).get("action_source"),
+            delay_source=(extra or {}).get("delay_source"),
+            policy_default_action=(extra or {}).get("policy_default_action"),
+            action_propensity=(extra or {}).get("action_propensity"),
+            outreach_delivered=(extra or {}).get("outreach_delivered"),
+            outreach_reference=(extra or {}).get("outreach_reference"),
         )

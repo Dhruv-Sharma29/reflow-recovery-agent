@@ -8,6 +8,12 @@ export function formatRupees(paise: number | null | undefined): string {
   })}`;
 }
 
+/** Whole rupees, for a headline where paise are noise: ₹9,649. */
+export function formatRupeesWhole(paise: number | null | undefined): string {
+  const value = typeof paise === "number" ? paise : 0;
+  return `₹${Math.round(value / 100).toLocaleString("en-IN")}`;
+}
+
 /** Compact form for headline tiles, e.g. ₹4.3L. */
 export function formatRupeesCompact(paise: number | null | undefined): string {
   const rupees = (typeof paise === "number" ? paise : 0) / 100;

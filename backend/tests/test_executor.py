@@ -382,13 +382,13 @@ class TestNoIdempotencyCollision:
         k2 = compute_idempotency_key(event, d2)
         assert k1 != k2
 
-    def test_different_attempts(self):
-        e1 = _make_event(attempt=1)
-        e2 = _make_event(attempt=2)
+    def test_attempt_number_cannot_mint_a_new_key(self):
+        # attempt_number is client input; resending the same event with a
+        # different number must still be the same execution.
         d = _make_allowed_decision()
-        k1 = compute_idempotency_key(e1, d)
-        k2 = compute_idempotency_key(e2, d)
-        assert k1 != k2
+        assert compute_idempotency_key(_make_event(attempt=1), d) == (
+            compute_idempotency_key(_make_event(attempt=2), d)
+        )
 
     def test_both_execute_independently(self, executor):
         e1 = _make_event(event_id="evt_001", payment_id="pay_aaa")
@@ -619,7 +619,9 @@ class TestEdgeCases:
         result = executor.execute(event, allowed)
         assert result.status == ExecutionStatus.FAILED
         assert result.executed is False
-        assert "Kaboom" in result.error
+        # The exception goes to the log under a reference, never into the result.
+        assert "Kaboom" not in result.error
+        assert "reference" in result.error
 
     def test_execution_id_is_unique(self, executor):
         """Different executions get different execution IDs."""

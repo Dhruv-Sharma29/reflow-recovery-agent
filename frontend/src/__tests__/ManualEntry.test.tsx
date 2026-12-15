@@ -114,6 +114,37 @@ describe("ManualEntry", () => {
     expect(onSubmit.mock.calls[0][0].failure_category).toBe("unknown");
   });
 
+  it("sends a phone number as bare digits, as the API requires", () => {
+    const onSubmit = setup();
+    fireEvent.click(screen.getByTestId("manual-rzp-toggle"));
+    fireEvent.change(screen.getByTestId("manual-rzp-contact"), {
+      target: { value: "+91 99999-99999" },
+    });
+    fireEvent.click(screen.getByTestId("manual-submit"));
+
+    expect(onSubmit.mock.calls[0][0].razorpay.contact).toBe("+919999999999");
+  });
+
+  it("sends a due date for an overdue invoice, anchored to IST midnight", () => {
+    const onSubmit = setup();
+    fireEvent.change(screen.getByTestId("manual-error-code"), {
+      target: { value: "INVOICE_OVERDUE" },
+    });
+    fireEvent.change(screen.getByTestId("manual-due-date"), {
+      target: { value: "2026-09-10" },
+    });
+    fireEvent.click(screen.getByTestId("manual-submit"));
+
+    expect(onSubmit.mock.calls[0][0].due_date).toBe("2026-09-09T18:30:00.000Z");
+  });
+
+  it("offers no due date for a card failure", () => {
+    const onSubmit = setup();
+    expect(screen.queryByTestId("manual-due-date")).toBeNull();
+    fireEvent.click(screen.getByTestId("manual-submit"));
+    expect(onSubmit.mock.calls[0][0].due_date).toBeUndefined();
+  });
+
   it("generates a fresh event id per submission", () => {
     const onSubmit = setup();
     fireEvent.click(screen.getByTestId("manual-submit"));

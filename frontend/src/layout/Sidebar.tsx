@@ -1,9 +1,9 @@
 /**
- * Sidebar navigation.
+ * Brand and view tabs, rendered inside the masthead.
  *
- * Batch-first information architecture: Overview is the measured-money
- * dashboard, Cases is the per-record audit chain, Agent is the model's
- * advisory output. Presentational only.
+ * Overview is the measured-money dashboard, Cases is the per-record audit
+ * chain, Agent is the model's advisory output. Presentational only.
+ * (Kept under its old name; it is no longer a sidebar.)
  */
 
 export type ViewKey = "overview" | "cases" | "agent";
@@ -27,17 +27,20 @@ interface SidebarProps {
 
 export default function Sidebar({ active, onNavigate }: SidebarProps) {
   return (
-    <aside className="sidebar">
+    <div className="sidebar">
       <div className="sidebar__brand">
         <span className="sidebar__mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="2" y="5" width="20" height="14" rx="3" fill="currentColor" />
-            <rect x="2" y="9" width="20" height="3" fill="#0f1420" />
+          {/* A cheque with a returning arrow: a payment coming back. */}
+          <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="3" y="8" width="26" height="16" rx="2" stroke="currentColor" strokeWidth="2" />
+            <path d="M8 19h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <path d="M24 13.5a4.5 4.5 0 1 1-1.3-3.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <path d="M23.2 8.6l-.5 2.2 2.2.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </span>
         <span className="sidebar__brand-text">
           <span className="sidebar__name">Reflow</span>
-          <span className="sidebar__tagline">AI Revenue Recovery</span>
+          <span className="sidebar__tagline">Failed-payment recovery</span>
         </span>
       </div>
 
@@ -52,6 +55,7 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
             aria-current={active === item.key ? "page" : undefined}
             onClick={() => onNavigate(item.key)}
             data-testid={`nav-${item.key}`}
+            title={item.hint}
           >
             <span className="sidebar__link-label">{item.label}</span>
             <span className="sidebar__link-hint">{item.hint}</span>
@@ -59,9 +63,6 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
         ))}
       </nav>
 
-      <div className="sidebar__footer">
-        Razorpay Buildathon · Track 03 · Revenue Recovery
-      </div>
-    </aside>
+    </div>
   );
 }

@@ -8,13 +8,13 @@ rather than its generated id.
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from tests import authed_client
 
-from app.dashboard import _ab_note
+from app.api.demo import _ab_note
 from app.executor.mock import _capture_succeeds
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 class TestCaptureModel:
@@ -279,12 +279,23 @@ class TestArmsAreIsolated:
     """
 
     def _leave_jobs_pending(self) -> int:
+        # Demo batches no longer touch the live store, so queue real work the
+        # way production does: through the request pipeline.
+        from app.api.batch import _fresh_batch
+        from app.services import get_services
+        _pipeline = get_services().pipeline
+
         client.post("/api/dashboard/reset")
-        client.post(
-            "/api/dashboard/run-batch",
-            params={"count": 60, "seed": 3, "run_scheduler": False},
-        )
+        for event in _fresh_batch(60, seed=3):
+            _pipeline.process(event)
         return client.get("/api/dashboard/scheduled").json()["count"]
+
+    def test_a_demo_batch_does_not_consume_the_live_queue(self) -> None:
+        """Regression: /run-batch once swept the shared queue a year ahead."""
+        before = self._leave_jobs_pending()
+        assert before > 0
+        client.post("/api/dashboard/run-batch", params={"count": 20, "seed": 5})
+        assert client.get("/api/dashboard/scheduled").json()["count"] == before
 
     def test_pending_jobs_do_not_leak_into_an_arm(self) -> None:
         assert self._leave_jobs_pending() > 0, "fixture must leave work queued"
@@ -363,7 +374,7 @@ class TestRestraintIsPriced:
         assert model["per_customer_friction"] > model["per_issuer_attempt"]
 
     def test_refusing_nothing_costs_nothing(self) -> None:
-        from app.dashboard import _restraint_cost
+        from app.api.batch import _restraint_cost
 
         zero = {
             "extra_attempts": 0,
@@ -379,7 +390,7 @@ class TestAgreementIsAFinding:
     has told you something. Calling that "inconclusive" discards it."""
 
     def test_agreement_across_real_choices_is_conclusive(self) -> None:
-        from app.dashboard import _ab_note
+        from app.api.demo import _ab_note
 
         advisor = {
             "events_with_alternatives": 6,
@@ -393,7 +404,7 @@ class TestAgreementIsAFinding:
         assert "not a failure" in note
 
     def test_no_answers_is_still_inconclusive(self) -> None:
-        from app.dashboard import _ab_note
+        from app.api.demo import _ab_note
 
         advisor = {
             "events_with_alternatives": 6,

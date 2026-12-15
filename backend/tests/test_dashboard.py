@@ -10,11 +10,11 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
-from fastapi.testclient import TestClient
+from tests import authed_client
 
 from app.main import app
 
-client = TestClient(app)
+client = authed_client(app)
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +154,8 @@ class TestDashboardProcess:
         deferred and would never fail inline.
         """
         # We need to make the mock executor fail
-        from app.dashboard import _pipeline
+        from app.services import get_services
+        _pipeline = get_services().pipeline
 
         _pipeline.executor.simulate_failure = True
         _pipeline.executor.simulate_failure_message = "Downstream error"
@@ -209,10 +210,9 @@ class TestDashboardProcess:
 
     def test_pipeline_error(self):
         """7. Pipeline exception → 500 error with detail."""
-        from app.dashboard import _pipeline
+        from app.services import get_services
+        _pipeline = get_services().pipeline
         from app.pipeline.engine import RecoveryPipeline
-
-        original = RecoveryPipeline.process
 
         def exploding_process(self, event):
             raise RuntimeError("Catastrophic pipeline failure")
@@ -224,7 +224,10 @@ class TestDashboardProcess:
             )
             resp = client.post("/api/dashboard/process", json=payload)
             assert resp.status_code == 500
-            assert "Pipeline error" in resp.json()["detail"]
+            detail = resp.json()["detail"]
+            # The client gets a reference to look up, never the exception text.
+            assert "Catastrophic" not in detail
+            assert "reference" in detail
 
     def test_policy_decision_exact_projection(self):
         """8. Policy decision is represented exactly as returned by pipeline."""
@@ -302,3 +305,70 @@ class TestDashboardAudit:
 
         data = resp.json()
         assert data["count"] >= 1
+
+
+def test_telemetry_reads_a_populated_audit_log():
+    """It used to read a field audit records do not have, so any record gave 500."""
+    assert client.post(
+        "/api/dashboard/process",
+        json=_make_event_payload(event_id="evt_telemetry_1", payment_id="pay_telemetry_1"),
+    ).status_code == 200
+    resp = client.get("/api/dashboard/telemetry")
+    assert resp.status_code == 200
+    assert resp.json()["total_processed"] >= 1
+
+
+
+def test_a_failed_webhook_does_not_echo_the_exception(monkeypatch):
+    """Razorpay's side sees a reference; the exception stays in our log."""
+    import hashlib
+    import hmac
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from app.config import settings
+    from app.pipeline.engine import RecoveryPipeline
+
+    monkeypatch.setattr(settings, "razorpay_webhook_secret", "whsec_test")
+    body = _json.dumps({
+        "event": "payment.failed",
+        "payload": {"payment": {"entity": {
+            "id": "pay_leak_1", "amount": 149900, "method": "upi",
+            "error_code": "BAD_REQUEST_ERROR",
+            "error_description": "insufficient balance",
+        }}},
+    }).encode()
+    signature = hmac.new(b"whsec_test", body, hashlib.sha256).hexdigest()
+
+    def explode(self, event):
+        raise RuntimeError("sqlite at /data/secret/path.db is locked")
+
+    with patch.object(RecoveryPipeline, "process", explode):
+        resp = TestClient(app).post(
+            "/webhooks/razorpay",
+            content=body,
+            headers={"X-Razorpay-Signature": signature},
+        )
+    assert resp.status_code == 500
+    assert "/data/secret" not in resp.text
+    assert "reference" in resp.json()["detail"]
+
+
+def test_a_failed_execution_does_not_echo_the_exception_in_a_200(monkeypatch):
+    """/process returns the execution result; its error must not carry internals."""
+    from app.executor.mock import MockExecutor
+
+    def explode(self, **kwargs):
+        raise RuntimeError("psycopg: password=hunter2 at /srv/secret")
+
+    monkeypatch.setattr(MockExecutor, "_do_execute", explode)
+    resp = client.post(
+        "/api/dashboard/process",
+        json=_make_event_payload(event_id="evt_leak_200", payment_id="pay_leak_200",
+                                 error_code="GATEWAY_ERROR",
+                                 error_description="Gateway timed out"),
+    )
+    assert resp.status_code == 200
+    assert "hunter2" not in resp.text
+    assert "/srv/secret" not in resp.text
