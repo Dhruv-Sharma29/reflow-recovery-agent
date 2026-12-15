@@ -212,6 +212,16 @@ class AuditRecord(BaseModel):
     delay_source: str | None = Field(
         default=None, description="Who set the delay: 'policy' or 'model'"
     )
+    action_propensity: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Probability the chosen action had of being chosen. Policy and the "
+            "advisor are deterministic, so this is 1.0: logged so off-policy "
+            "evaluation can tell that no exploration happened"
+        ),
+    )
     policy_default_action: str | None = Field(
         default=None,
         description="The action policy chose before any advisor choice",

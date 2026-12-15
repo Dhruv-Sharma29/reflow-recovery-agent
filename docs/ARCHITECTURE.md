@@ -274,6 +274,22 @@ case for removing the caps. Charges are also assumed possible on any event
 except an abandoned checkout, an overdue invoice or a hard decline; the live
 executor refuses an unattended charge without a saved mandate.
 
+Planted signal: `python -m app.evaluation.bandit --batches 20` builds a world
+where, for network errors, the scheduled retry really beats policy's immediate
+default, and lets a per-cause Thompson sampler choose inside policy's permitted
+set, learning only from earlier batches and scored on fresh events. A test
+requires it to settle on the better action; the deterministic policy cannot.
+The advisor is not in this test, because it needs a live model.
+
+Propensity: every audited action records `action_propensity`. Policy and the
+advisor are deterministic, so it is 1.0, which supports no off-policy estimate;
+the bandit logs its real propensities. Exploration in production would mean
+randomising how customers are treated and is not switched on.
+
+LLM eval set: `tests/fixtures/llm_eval_set.json` replays explainer and advisor
+replies through the real parsers in CI. They are hand-written, not recorded
+from the model; recorded replies can be added once a live run exists.
+
 ## Persistence
 
 Raw `sqlite3`, no ORM. Both stores open their connection through `app/db.py`:

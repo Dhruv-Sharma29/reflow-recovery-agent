@@ -215,3 +215,22 @@ class TestExplanationsStayFaithful:
             choice={"action_source": "policy", "cooldown_seconds": 86400, "cooldown_hours": 24.0},
         )
         assert result.success is True
+
+
+def test_a_deterministic_choice_is_logged_with_propensity_one(tmp_path):
+    from app.audit.store import AuditLogger
+    from app.classifier.engine import FailureClassifier
+    from app.escalation.handler import EscalationHandler
+    from app.executor.mock import SimulatedPaymentExecutor
+    from app.pipeline.engine import RecoveryPipeline
+    from app.policy.engine import RecoveryPolicyEngine
+    from app.reasoning.engine import RecoveryReasoner
+
+    audit = AuditLogger(database_url=f"sqlite:///{tmp_path}/p.db")
+    RecoveryPipeline(
+        classifier=FailureClassifier(), policy_engine=RecoveryPolicyEngine(),
+        reasoner=RecoveryReasoner(nim_api_key=""), executor=SimulatedPaymentExecutor(),
+        escalation_handler=EscalationHandler(), audit_logger=audit,
+    ).process(_event())
+    (record,) = audit.list_records(limit=None)
+    assert record.action_propensity == 1.0

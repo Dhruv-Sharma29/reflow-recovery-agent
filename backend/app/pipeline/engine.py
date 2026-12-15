@@ -391,6 +391,11 @@ class RecoveryPipeline:
         extra["action_source"] = action_source
         extra["delay_source"] = delay_source
         extra["policy_default_action"] = policy_default_action
+        # Deterministic choice: probability 1. A logging policy with this
+        # propensity everywhere supports no off-policy estimate, and saying so
+        # in the record is the point.
+        if policy_decision is not None and policy_decision.automatic_recovery_allowed:
+            extra["action_propensity"] = 1.0
         if outreach is not None and outreach.attempted:
             extra["outreach_delivered"] = outreach.delivered
             extra["outreach_reference"] = outreach.reference

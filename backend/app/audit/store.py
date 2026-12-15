@@ -755,6 +755,7 @@ class AuditLogger:
             action_source=(extra or {}).get("action_source"),
             delay_source=(extra or {}).get("delay_source"),
             policy_default_action=(extra or {}).get("policy_default_action"),
+            action_propensity=(extra or {}).get("action_propensity"),
             outreach_delivered=(extra or {}).get("outreach_delivered"),
             outreach_reference=(extra or {}).get("outreach_reference"),
         )
