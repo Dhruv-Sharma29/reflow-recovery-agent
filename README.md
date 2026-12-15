@@ -6,8 +6,8 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1038%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-834-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1044%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-840-1c8a5e)
 ![frontend](https://img.shields.io/badge/frontend-204-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
@@ -38,7 +38,7 @@ captures, so recovery can be measured without touching a gateway. Every result
 carries `simulated: true` until a real gateway is actually contacted.
 
 - **Payment failures** — classified, bounded, retried or refused
-- **Overdue receivables** — a 72-hour chaser rather than a retry
+- **Overdue receivables** — a due-date reminder ladder (T-3, T0, +7, +15, +30 days), then a person
 - **Subscriptions** — left to Razorpay while it retries (T+1 to T+3), taken
   over as an escalation when Razorpay halts the subscription; an expired,
   paused or cancelled mandate gets re-authorisation only, never a charge
@@ -213,11 +213,11 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1038 unit tests**, last run locally on 2026-12-14:
+**1044 unit tests**, last run locally on 2026-12-14:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **834 passed**, 2 deselected |
+| Backend (pytest) | **840 passed**, 2 deselected |
 | Frontend (vitest) | **204 passed** |
 | End-to-end (Playwright) | **14**, not re-run since the UI redesign |
 | Production build | successful |

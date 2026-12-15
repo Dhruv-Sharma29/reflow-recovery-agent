@@ -207,7 +207,7 @@ class RecoveryStateStore:
         payment_id: str,
         event_id: str,
         action: str,
-        max_executions: int,
+        max_executions: int | None,
         min_gap_seconds: int,
         now: datetime | None = None,
         customer_id: str | None = None,
@@ -241,12 +241,18 @@ class RecoveryStateStore:
                 ).fetchone():
                     self._connection.rollback()
                     return "duplicate"
-                count, last = self._connection.execute(
-                    "SELECT COUNT(*), MAX(recorded_at) FROM execution_ledger "
-                    "WHERE payment_id = ?",
+                # Reminders never count toward the per-payment cap: it limits
+                # money movement, and a reminder only asks.
+                (count,) = self._connection.execute(
+                    "SELECT COUNT(*) FROM execution_ledger "
+                    "WHERE payment_id = ? AND action != 'send_payment_reminder'",
                     (payment_id,),
                 ).fetchone()
-                if count >= max_executions:
+                (last,) = self._connection.execute(
+                    "SELECT MAX(recorded_at) FROM execution_ledger WHERE payment_id = ?",
+                    (payment_id,),
+                ).fetchone()
+                if max_executions is not None and count >= max_executions:
                     self._connection.rollback()
                     return "cap"
                 if (

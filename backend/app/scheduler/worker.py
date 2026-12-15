@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from app.models.payment_event import FailedTransactionEvent
+from app.models.payment_event import FailedTransactionEvent, FailureCategory
+from app.policy.engine import RECEIVABLE_LADDER_DAYS, next_receivable_rung
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,39 @@ class SchedulerRunReport:
             "amount_by_category": dict(self.amount_by_category),
             "count_by_category": dict(self.count_by_category),
         }
+
+
+def schedule_next_rung(store, event: FailedTransactionEvent, now: datetime) -> str:
+    """After a receivables reminder runs, queue the next one on the ladder.
+
+    Rungs already in the past are skipped, so a late start never sends a burst.
+    After the last rung the follow-up is a hand-off: policy escalates any
+    reminder past the ladder, which puts the invoice in front of a person.
+    """
+    following = next_receivable_rung(event, after=now)
+    rung, at = following or (len(RECEIVABLE_LADDER_DAYS) + 1, now)
+    root = re.sub(r"_r\d+$", "", event.event_id)[:120]
+    follow_up = event.model_copy(
+        update={"attempt_number": rung, "event_id": f"{root}_r{rung}"}
+    )
+    return store.schedule_job(
+        payment_id=event.razorpay_payment_id,
+        event_id=follow_up.event_id,
+        action="send_payment_reminder",
+        next_eligible_at=at,
+        event_json=follow_up.model_dump_json(),
+    )
+
+
+def _is_ladder_step(result) -> bool:
+    decision = getattr(result, "policy_decision", None)
+    execution = getattr(result, "execution", None)
+    return (
+        decision is not None
+        and decision.failure_category == FailureCategory.OVERDUE_RECEIVABLE
+        and execution is not None
+        and getattr(execution, "executed", False)
+    )
 
 
 def run_due_jobs(store, pipeline, now: datetime | None = None) -> SchedulerRunReport:
@@ -96,6 +131,9 @@ def run_due_jobs(store, pipeline, now: datetime | None = None) -> SchedulerRunRe
             report.failed += 1
             report.job_ids.append(job_id)
             continue
+
+        if _is_ladder_step(result):
+            schedule_next_rung(store, event, evaluated_at)
 
         execution = result.execution
         recovered = 0

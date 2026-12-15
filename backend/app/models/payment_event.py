@@ -177,3 +177,10 @@ class FailedTransactionEvent(BaseModel):
     timestamp: datetime = Field(
         ..., description="ISO 8601 timestamp of the event"
     )
+    due_date: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "When an invoice fell due. Anchors the receivables reminder ladder; "
+            "without it the event's timestamp is used."
+        ),
+    )

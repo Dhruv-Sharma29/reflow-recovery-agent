@@ -323,7 +323,11 @@ class RecoveryExecutor(abc.ABC):
                     payment_id=payment_id,
                     event_id=event_id,
                     action=action_str,
-                    max_executions=MAX_AUTOMATED_EXECUTIONS,
+                    max_executions=(
+                        None
+                        if policy_decision.action == PolicyAction.SEND_PAYMENT_REMINDER
+                        else MAX_AUTOMATED_EXECUTIONS
+                    ),
                     min_gap_seconds=policy_decision.cooldown_min_seconds,
                     now=now,
                     **_rolling_scope(payment_event, policy_decision.action),

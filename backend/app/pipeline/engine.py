@@ -8,6 +8,7 @@ Every component boundary fails safely.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
@@ -18,7 +19,7 @@ from app.classifier.engine import FailureClassifier
 from app.escalation.handler import EscalationHandler
 from app.executor.base import RecoveryExecutor
 from app.executor.result import ExecutionResult, ExecutionStatus
-from app.models.payment_event import FailedTransactionEvent
+from app.models.payment_event import FailedTransactionEvent, FailureCategory
 from app.outreach.dispatcher import OutreachResult, SimulatedOutreachDispatcher
 from app.persistence.store import RecoveryStateStore
 from app.pipeline.result import PipelineResult
@@ -259,6 +260,15 @@ class RecoveryPipeline:
                 cooldown = recommendation.suggested_delay_seconds
                 delay_source = "model"
 
+            # A fixed date from policy (the receivables ladder) defers like a
+            # cooldown would.
+            not_before = policy_decision.not_before if policy_decision else None
+            run_at = None
+            if not_before is not None and not_before > now:
+                wait = math.ceil((not_before - now).total_seconds())
+                if wait >= cooldown:
+                    cooldown, run_at = wait, not_before
+
             # 5. Execution
             if policy_decision and policy_decision.automatic_recovery_allowed:
                 defer = cooldown > 0 and self.state_store is not None
@@ -268,7 +278,7 @@ class RecoveryPipeline:
                         # as scheduled — calling this "recovered" now would claim
                         # money moved before any retry has run.
                         execution = self._schedule(
-                            payment_event, policy_decision, cooldown, now
+                            payment_event, policy_decision, cooldown, now, run_at
                         )
                     else:
                         execution = self.executor.execute(
@@ -298,6 +308,19 @@ class RecoveryPipeline:
             else:
                 # Do NOT execute if policy denies, is missing, or is malformed.
                 pass
+
+            # A receivables reminder that ran now queues the next rung. (One
+            # that was scheduled instead is chained by the worker when it runs.)
+            if (
+                self.state_store is not None
+                and policy_decision is not None
+                and policy_decision.failure_category == FailureCategory.OVERDUE_RECEIVABLE
+                and execution is not None
+                and execution.executed
+            ):
+                from app.scheduler.worker import schedule_next_rung
+
+                schedule_next_rung(self.state_store, payment_event, now)
 
         # 6. Escalation Evaluation
         try:
@@ -526,13 +549,14 @@ class RecoveryPipeline:
         policy_decision: PolicyDecision,
         cooldown_seconds: int,
         now: datetime,
+        run_at: datetime | None = None,
     ) -> ExecutionResult:
         """Persist a deferred recovery action and report it as SCHEDULED.
 
         No money moves here. The scheduler worker executes the job once the
         cooldown has elapsed.
         """
-        eligible_at = now + timedelta(seconds=cooldown_seconds)
+        eligible_at = run_at or now + timedelta(seconds=cooldown_seconds)
         if is_upi_mandate_charge(payment_event, policy_decision.action):
             # NPCI: UPI AutoPay executes outside peak hours only.
             eligible_at = next_upi_autopay_slot(eligible_at)

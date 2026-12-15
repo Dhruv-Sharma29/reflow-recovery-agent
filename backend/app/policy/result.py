@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -145,6 +146,13 @@ class PolicyDecision(BaseModel):
     amount_limit: int = Field(
         ...,
         description="Configured automatic recovery amount limit in paise",
+    )
+    not_before: datetime | None = Field(
+        default=None,
+        description=(
+            "Earliest time the action may run, when policy fixes a date rather "
+            "than a cooldown (the receivables ladder)"
+        ),
     )
     recommendation_status: RecommendationStatus = Field(
         default=RecommendationStatus.UNAVAILABLE,

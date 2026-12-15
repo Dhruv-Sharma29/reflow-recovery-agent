@@ -85,7 +85,7 @@ so the audit trail says who decided what.
 | `hard_decline` | `switch_payment_method` | 1 | — | `trigger_reauthorization` |
 | `limit_exceeded` | `scheduled_retry` | 1 | 24h | `switch_payment_method` |
 | `checkout_abandoned` | `send_checkout_link` | 2 | 1h | `send_payment_reminder` |
-| `overdue_receivable` | `send_payment_reminder` | 2 | 72h | — |
+| `overdue_receivable` | `send_payment_reminder` | 5 | ladder | — |
 | `unknown` | `no_action` | 0 | — | — |
 
 Where the default asks the customer to act, policy never offers an unattended
@@ -126,6 +126,14 @@ Two rules sit in front of the table:
   scheduled UPI mandate charge that would land in a peak window moves to its
   end. The same row allows 1 attempt and 3 retries per mandate sequence
   number; Reflow's cap of 2 automated executions stays inside it.
+
+Overdue invoices follow a reminder ladder anchored to `due_date` (or the
+event's timestamp without one): T-3, T0, +7, +15 and +30 days, then a person.
+After each reminder the next future rung is scheduled; rungs already past are
+skipped, so a late invoice gets one reminder now, not a burst. Reminders are
+exempt from the global cap of 2 and the per-payment ledger cap, because they
+ask rather than debit; charges are still capped. Product values, chosen
+2026-12-15.
 
 Across payments, two rolling caps count against the instrument and the
 customer, not the transaction. They are product values, not regulation: at
@@ -211,6 +219,9 @@ for the mock-executor demo only.
 
 ### Known gaps
 
+- **Nothing stops the receivables ladder when the invoice is paid.** There is
+  no live receivables source yet, so no payment signal cancels the pending
+  rungs; a paid invoice would keep getting reminders until a reset.
 - **A second checkout nudge never goes out automatically.** `checkout_abandoned`
   allows two nudges an hour apart, but the 1-message-per-24h cap refuses the
   second and escalates it. The cadence and the cap need reconciling.

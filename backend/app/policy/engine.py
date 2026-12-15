@@ -137,6 +137,35 @@ def is_upi_mandate_charge(
     )
 
 
+# Receivables ladder, in days from the due date: before it, on it, then a week,
+# a fortnight and a month after. A person takes over after the last rung.
+# Product values (vendor dunning guidance cited in the report, chosen
+# 2026-12-15), not regulation.
+RECEIVABLE_LADDER_DAYS = (-3, 0, 7, 15, 30)
+
+
+def receivable_rung_at(event: FailedTransactionEvent, rung: int) -> datetime | None:
+    """When reminder ``rung`` (1-based) is due, or None past the last rung."""
+    if not 1 <= rung <= len(RECEIVABLE_LADDER_DAYS):
+        return None
+    anchor = event.due_date or event.timestamp
+    return anchor + timedelta(days=RECEIVABLE_LADDER_DAYS[rung - 1])
+
+
+def next_receivable_rung(
+    event: FailedTransactionEvent, after: datetime
+) -> tuple[int, datetime] | None:
+    """The next rung after ``event``'s still in the future, skipping missed ones.
+
+    None once the ladder is used up, which is when a person takes over.
+    """
+    for rung in range(event.attempt_number + 1, len(RECEIVABLE_LADDER_DAYS) + 1):
+        at = receivable_rung_at(event, rung)
+        if at is not None and at > after:
+            return rung, at
+    return None
+
+
 def _is_mandate_debit(event: FailedTransactionEvent) -> bool:
     """Would an unattended charge here debit a saved mandate or token?"""
     return (
@@ -234,15 +263,14 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
     FailureCategory.OVERDUE_RECEIVABLE: _CategoryPolicy(
         category=FailureCategory.OVERDUE_RECEIVABLE,
         action=PolicyAction.SEND_PAYMENT_REMINDER,
-        # Two, not three: the global cap stops every payment at
-        # MAX_AUTOMATED_EXECUTIONS, so a third reminder could never be sent.
-        max_retries=2,
-        # Chasing an invoice daily is harassment; 72h between reminders.
-        cooldown_seconds=259_200,
-        rule_id="policy.overdue_receivable.reminder_sequence",
+        # One reminder per rung of RECEIVABLE_LADDER_DAYS; the dates come from
+        # the ladder, not a cooldown. Reminders are links, not charges, so the
+        # global cap does not apply (product decision, 2026-12-15).
+        max_retries=5,
+        rule_id="policy.overdue_receivable.ladder",
         reason_template=(
-            "Overdue receivable: send a payment reminder after a 72h cooldown "
-            "(reminder {attempt}/{max_retries})"
+            "Overdue receivable: payment reminder {attempt}/{max_retries} on the "
+            "due-date ladder"
         ),
     ),
     FailureCategory.HARD_DECLINE: _CategoryPolicy(
@@ -282,12 +310,17 @@ _CATEGORY_POLICIES: dict[FailureCategory, _CategoryPolicy] = {
     ),
 }
 
-# A category promising more retries than the global cap allows is config that
-# silently never runs. Refuse to start with one.
+def _can_charge(cat_policy: _CategoryPolicy) -> bool:
+    return bool({cat_policy.action, *cat_policy.alternatives} & CHARGE_ACTIONS)
+
+
+# A category that can charge but promises more retries than the global cap
+# allows is config that silently never runs. Refuse to start with one.
+# Reminder-only categories are exempt: the cap is about money movement.
 _over_cap = [
     c.category.value
     for c in _CATEGORY_POLICIES.values()
-    if c.max_retries > MAX_AUTOMATED_EXECUTIONS
+    if c.max_retries > MAX_AUTOMATED_EXECUTIONS and _can_charge(c)
 ]
 if _over_cap:
     raise RuntimeError(
@@ -460,7 +493,9 @@ class RecoveryPolicyEngine:
             )
 
         # --- Global stopping rule: hard cap on attempts ---
-        if attempt <= 0 or attempt >= GLOBAL_MAX_ATTEMPTS:
+        # Reminders are exempt: they ask, they never debit.
+        capped = cat_policy.action != PolicyAction.SEND_PAYMENT_REMINDER
+        if attempt <= 0 or (capped and attempt >= GLOBAL_MAX_ATTEMPTS):
             return self._escalate(
                 category=category,
                 reason=(
@@ -554,6 +589,11 @@ class RecoveryPolicyEngine:
             ),
             permitted_actions=list(_permitted(cat_policy)),
             amount_limit=self._amount_limit,
+            not_before=(
+                receivable_rung_at(payment_event, attempt)
+                if category == FailureCategory.OVERDUE_RECEIVABLE
+                else None
+            ),
             recommendation_status=self._recommendation_status(
                 recommendation, category, cat_policy
             )[0],
