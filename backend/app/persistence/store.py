@@ -18,7 +18,7 @@ import logging
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.config import settings
@@ -36,9 +36,19 @@ CREATE TABLE IF NOT EXISTS execution_ledger (
     status          TEXT NOT NULL,
     execution_id    TEXT,
     executed        INTEGER NOT NULL,
-    recorded_at     TEXT NOT NULL
+    recorded_at     TEXT NOT NULL,
+    customer_id     TEXT,
+    instrument_id   TEXT,
+    contact         INTEGER NOT NULL DEFAULT 0
 )
 """
+
+# Columns added after the first release, for databases created before them.
+_LEDGER_ADDED_COLUMNS = (
+    ("customer_id", "TEXT"),
+    ("instrument_id", "TEXT"),
+    ("contact", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 _CREATE_ATTEMPTS_SQL = """
 CREATE TABLE IF NOT EXISTS recovery_attempts (
@@ -105,6 +115,15 @@ class RecoveryStateStore:
         # concurrently, even when ``check_same_thread`` is disabled.
         self._lock = threading.RLock()
         self._connection.execute(_CREATE_LEDGER_SQL)
+        existing = {
+            row[1]
+            for row in self._connection.execute("PRAGMA table_info(execution_ledger)")
+        }
+        for name, kind in _LEDGER_ADDED_COLUMNS:
+            if name not in existing:
+                self._connection.execute(
+                    f"ALTER TABLE execution_ledger ADD COLUMN {name} {kind}"
+                )
         self._connection.execute(_CREATE_ATTEMPTS_SQL)
         self._connection.execute(_CREATE_ATTEMPTS_INDEX_SQL)
         self._connection.execute(_CREATE_SCHEDULED_JOBS_SQL)
@@ -191,6 +210,13 @@ class RecoveryStateStore:
         max_executions: int,
         min_gap_seconds: int,
         now: datetime | None = None,
+        customer_id: str | None = None,
+        instrument_id: str | None = None,
+        contact: bool = False,
+        max_per_instrument: int | None = None,
+        instrument_window_seconds: int = 0,
+        max_messages: int | None = None,
+        message_window_seconds: int = 0,
     ) -> str:
         """Claim the right to execute, before any money moves.
 
@@ -200,8 +226,10 @@ class RecoveryStateStore:
         key, and a payment can never pass ``max_executions`` reservations.
 
         Returns ``"reserved"``, ``"duplicate"`` (key already claimed),
-        ``"cap"`` or ``"cooldown"``. Raises on a store failure: the caller
-        must treat that as "do not execute".
+        ``"cap"``, ``"cooldown"``, ``"instrument_cap"`` (too many charges on
+        this card or token in the window) or ``"message_cap"`` (this customer
+        was already messaged in the window). Raises on a store failure: the
+        caller must treat that as "do not execute".
         """
         now = now or datetime.now(timezone.utc)
         with self._lock:
@@ -229,12 +257,34 @@ class RecoveryStateStore:
                 ):
                     self._connection.rollback()
                     return "cooldown"
+                if instrument_id and max_per_instrument is not None:
+                    since = (now - timedelta(seconds=instrument_window_seconds)).isoformat()
+                    (charges,) = self._connection.execute(
+                        "SELECT COUNT(*) FROM execution_ledger "
+                        "WHERE instrument_id = ? AND recorded_at > ?",
+                        (instrument_id, since),
+                    ).fetchone()
+                    if charges >= max_per_instrument:
+                        self._connection.rollback()
+                        return "instrument_cap"
+                if contact and customer_id and max_messages is not None:
+                    since = (now - timedelta(seconds=message_window_seconds)).isoformat()
+                    (messages,) = self._connection.execute(
+                        "SELECT COUNT(*) FROM execution_ledger "
+                        "WHERE customer_id = ? AND contact = 1 AND recorded_at > ?",
+                        (customer_id, since),
+                    ).fetchone()
+                    if messages >= max_messages:
+                        self._connection.rollback()
+                        return "message_cap"
                 self._connection.execute(
                     "INSERT INTO execution_ledger "
                     "(idempotency_key, payment_id, event_id, action, status, "
-                    "execution_id, executed, recorded_at) "
-                    "VALUES (?, ?, ?, ?, 'in_progress', NULL, 0, ?)",
-                    (idempotency_key, payment_id, event_id, action, now.isoformat()),
+                    "execution_id, executed, recorded_at, customer_id, "
+                    "instrument_id, contact) "
+                    "VALUES (?, ?, ?, ?, 'in_progress', NULL, 0, ?, ?, ?, ?)",
+                    (idempotency_key, payment_id, event_id, action, now.isoformat(),
+                     customer_id, instrument_id, int(contact)),
                 )
                 self._connection.commit()
                 return "reserved"

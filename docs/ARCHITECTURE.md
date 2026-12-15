@@ -127,6 +127,14 @@ Two rules sit in front of the table:
   end. The same row allows 1 attempt and 3 retries per mandate sequence
   number; Reflow's cap of 2 automated executions stays inside it.
 
+Across payments, two rolling caps count against the instrument and the
+customer, not the transaction. They are product values, not regulation: at
+most 4 charges per card or token in a rolling 30 days, and at most 1 message
+(any customer action: link, reminder, re-auth prompt) per customer in a
+rolling 24 hours. Both are checked inside the ledger reservation; past either,
+the action is refused and escalated to a person, as is a refusal at the
+per-payment cap.
+
 Above these sit a global attempt cap (at most 2 automated executions per
 payment, counted by the server, never taken from the request) and an amount limit
 (`AUTO_RECOVERY_AMOUNT_LIMIT`, default ₹5,000). Anything above the cap is
@@ -166,6 +174,7 @@ escalated for manual handling and never retried automatically.
 | No mandate is charged inside the RBI notice period | `MANDATE_PRE_DEBIT_NOTICE_SECONDS` (24h) floors the cooldown and the advisor's minimum for any mandate debit; `test_mandate_floor.py` checks 300 generated cases |
 | UPI AutoPay is never scheduled in NPCI peak hours | `next_upi_autopay_slot` moves a UPI mandate charge out of 10:00–13:00 and 17:00–21:30 IST when it is scheduled |
 | No unattended debit needs the customer's extra authentication | `AUTO_RECOVERY_AMOUNT_LIMIT` is capped at ₹15,000 (RBI E-mandate Framework 2026 cl. 8(a); NPCI UPI circular cl. 14.13) in config and again in the policy engine |
+| A customer is not charged or messaged once per invoice | Ledger reservation counts charges per token (4 / 30 days) and messages per customer (1 / 24h); past either, `needs_review` opens an escalation |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |
@@ -202,6 +211,11 @@ for the mock-executor demo only.
 
 ### Known gaps
 
+- **A second checkout nudge never goes out automatically.** `checkout_abandoned`
+  allows two nudges an hour apart, but the 1-message-per-24h cap refuses the
+  second and escalates it. The cadence and the cap need reconciling.
+- **An unidentified customer (`customer_id` "unknown") is not message-capped**,
+  since grouping every unknown customer together would block real messages.
 - **Peak-hour timing applies to scheduled jobs only.** A UPI mandate charge
   run without a state store (tests, ad-hoc scripts) is not moved; with a
   store every mandate charge is scheduled, because of the 24h floor.

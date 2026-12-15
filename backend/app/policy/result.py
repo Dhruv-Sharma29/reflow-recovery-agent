@@ -30,6 +30,18 @@ class PolicyAction(str, Enum):
 
 # Actions that move money without the customer present (a saved-mandate
 # charge). Every other executable action asks the customer to act.
+# Actions that ask the customer to act; each one messages them (Razorpay
+# delivers the link, and outreach follows only these).
+CUSTOMER_ACTIONS: frozenset[PolicyAction] = frozenset(
+    {
+        PolicyAction.TRIGGER_REAUTHORIZATION,
+        PolicyAction.RESEND_AUTH_PROMPT,
+        PolicyAction.SWITCH_PAYMENT_METHOD,
+        PolicyAction.SEND_PAYMENT_REMINDER,
+        PolicyAction.SEND_CHECKOUT_LINK,
+    }
+)
+
 CHARGE_ACTIONS: frozenset[PolicyAction] = frozenset(
     {PolicyAction.SCHEDULED_RETRY, PolicyAction.IMMEDIATE_RETRY}
 )

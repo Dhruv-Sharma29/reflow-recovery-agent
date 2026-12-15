@@ -95,6 +95,15 @@ MANDATE_PRE_DEBIT_NOTICE_SECONDS = 86_400
 # customer must authenticate, so no automatic recovery may run there.
 AFA_FREE_RECURRING_LIMIT_PAISE = 1_500_000
 
+# Rolling caps across payments, so a customer with several failed invoices is
+# not charged or messaged once per invoice. No regulation sets these numbers:
+# they are product values (the report's suggestions, chosen 2026-12-15).
+# Past either cap the action is refused and escalated to a person.
+MAX_CHARGES_PER_INSTRUMENT = 4
+INSTRUMENT_WINDOW_SECONDS = 30 * 86_400
+MAX_MESSAGES_PER_CUSTOMER = 1
+MESSAGE_WINDOW_SECONDS = 86_400
+
 
 # NPCI, UPI Consolidated Circular NPCI/UPI/CC/01 v1.0 (18 September 2026):
 # clause 12.8 row 5 has UPI AutoPay executions "initiated in non-peak hours",

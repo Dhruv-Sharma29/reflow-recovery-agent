@@ -29,8 +29,19 @@ from datetime import datetime, timezone
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
 from app.persistence.store import RecoveryStateStore
-from app.policy.engine import MAX_AUTOMATED_EXECUTIONS
-from app.policy.result import PolicyAction, PolicyDecision
+from app.policy.engine import (
+    INSTRUMENT_WINDOW_SECONDS,
+    MAX_AUTOMATED_EXECUTIONS,
+    MAX_CHARGES_PER_INSTRUMENT,
+    MAX_MESSAGES_PER_CUSTOMER,
+    MESSAGE_WINDOW_SECONDS,
+)
+from app.policy.result import (
+    CHARGE_ACTIONS,
+    CUSTOMER_ACTIONS,
+    PolicyAction,
+    PolicyDecision,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +114,36 @@ def compute_idempotency_key(
         f"|{policy_decision.action.value}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+_REFUSALS = {
+    "cap": "Payment already has {cap} automated executions; no further automatic recovery",
+    "cooldown": "The last attempt on this payment is inside the {cooldown}s cooldown",
+    "instrument_cap": (
+        "This card or token has reached its limit of charges in the rolling "
+        "window; a person decides whether to charge it again"
+    ),
+    "message_cap": (
+        "This customer was already contacted inside the rolling window; a "
+        "person decides whether to contact them again"
+    ),
+}
+
+
+def _rolling_scope(event: FailedTransactionEvent, action: PolicyAction) -> dict:
+    """Who a rolling cap counts against: the instrument for a charge, the
+    customer for a message. An unidentified customer is not grouped."""
+    token = event.razorpay.token_id if event.razorpay else None
+    customer = event.customer_id if event.customer_id != "unknown" else None
+    return {
+        "customer_id": customer,
+        "instrument_id": token if action in CHARGE_ACTIONS else None,
+        "contact": action in CUSTOMER_ACTIONS,
+        "max_per_instrument": MAX_CHARGES_PER_INSTRUMENT,
+        "instrument_window_seconds": INSTRUMENT_WINDOW_SECONDS,
+        "max_messages": MAX_MESSAGES_PER_CUSTOMER,
+        "message_window_seconds": MESSAGE_WINDOW_SECONDS,
+    }
 
 
 class RecoveryExecutor(abc.ABC):
@@ -285,6 +326,7 @@ class RecoveryExecutor(abc.ABC):
                     max_executions=MAX_AUTOMATED_EXECUTIONS,
                     min_gap_seconds=policy_decision.cooldown_min_seconds,
                     now=now,
+                    **_rolling_scope(payment_event, policy_decision.action),
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.error("Ledger reservation failed for %s: %s", event_id, exc)
@@ -304,14 +346,16 @@ class RecoveryExecutor(abc.ABC):
                 )
             if verdict != "reserved":
                 self._release(idem_key)
-                return refused(
+                result = refused(
                     ExecutionStatus.REJECTED,
-                    f"Payment already has {MAX_AUTOMATED_EXECUTIONS} automated "
-                    "executions; no further automatic recovery"
-                    if verdict == "cap"
-                    else "The last attempt on this payment is inside the "
-                    f"{policy_decision.cooldown_min_seconds}s cooldown",
+                    _REFUSALS.get(verdict, verdict).format(
+                        cap=MAX_AUTOMATED_EXECUTIONS,
+                        cooldown=policy_decision.cooldown_min_seconds,
+                    ),
                 )
+                # A cap means a person decides what happens next; a cooldown
+                # only means "not yet".
+                return result.model_copy(update={"needs_review": verdict != "cooldown"})
 
         # --- Execute via concrete implementation ---
         execution_id = str(uuid.uuid4())

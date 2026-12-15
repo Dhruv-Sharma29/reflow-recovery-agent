@@ -303,6 +303,19 @@ class EscalationHandler:
                 EscalationStatus.OPEN,
             )
 
+        # --- A cap stopped the action: a person decides what happens next ---
+        if (
+            execution is not None
+            and execution.status == ExecutionStatus.REJECTED
+            and execution.needs_review
+        ):
+            return (
+                EscalationTrigger.MANUAL_REVIEW,
+                f"Stopped by a cap: {execution.reason}",
+                EscalationSeverity.MEDIUM,
+                EscalationStatus.OPEN,
+            )
+
         # --- Policy requires manual review (e.g. amount cap) ---
         if policy_decision.escalation_reason == EscalationReason.AMOUNT_EXCEEDS_LIMIT:
             return (
