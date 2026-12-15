@@ -103,6 +103,7 @@ class RecoveryPipeline:
         # Who chose the action. Defaults to the policy's own prescription.
         action_source = "policy"
         delay_source = "policy"
+        policy_default_action = None
         policy_decision = None
         reasoning = None
         execution = None
@@ -174,6 +175,10 @@ class RecoveryPipeline:
             except Exception as exc:
                 logger.warning("Pipeline: Policy boundary failed: %s", exc)
 
+            policy_default_action = (
+                policy_decision.action.value if policy_decision is not None else None
+            )
+
             # 3b. Bounded action choice.
             # The policy decides WHETHER to act and publishes the set of
             # actions it authorises. The advisor may only pick among that
@@ -205,27 +210,6 @@ class RecoveryPipeline:
                     update={"action": recommendation.suggested_action}
                 )
                 action_source = "model"
-
-            # 4. Reasoning Layer
-            try:
-                reasoning = self.reasoner.analyze(payment_event, classification, policy_decision)
-            except Exception as exc:
-                logger.warning("Pipeline: Reasoning boundary failed: %s", exc)
-                # Ensure we have a safe fallback reasoning if the call fails entirely
-                # The reasoner itself returns fallbacks on network issues, but this catches
-                # unexpected logic crashes.
-                reasoning = ReasoningResult(
-                    success=False,
-                    recommendation="Fallback due to pipeline reasoning exception",
-                    explanation=f"Exception: {exc}",
-                    confidence=0.0,
-                    model_id="pipeline_fallback",
-                    policy_action_allowed=(
-                        policy_decision.automatic_recovery_allowed if policy_decision else False
-                    ),
-                    is_fallback=True,
-                    error=str(exc)
-                )
 
             # 4b. Bounded timing choice.
             # For insufficient funds the cooldown IS the intervention, so
@@ -268,6 +252,38 @@ class RecoveryPipeline:
                 wait = math.ceil((not_before - now).total_seconds())
                 if wait >= cooldown:
                     cooldown, run_at = wait, not_before
+
+            # 4c. Reasoning, after both choices, so the explanation describes
+            # the action and timing that will actually run and who chose them.
+            try:
+                reasoning = self.reasoner.analyze(
+                    payment_event,
+                    classification,
+                    policy_decision,
+                    choice={
+                        "action_source": action_source,
+                        "policy_default_action": policy_default_action,
+                        "delay_source": delay_source,
+                        "cooldown_seconds": cooldown,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("Pipeline: Reasoning boundary failed: %s", exc)
+                # Ensure we have a safe fallback reasoning if the call fails entirely
+                # The reasoner itself returns fallbacks on network issues, but this catches
+                # unexpected logic crashes.
+                reasoning = ReasoningResult(
+                    success=False,
+                    recommendation="Fallback due to pipeline reasoning exception",
+                    explanation=f"Exception: {exc}",
+                    confidence=0.0,
+                    model_id="pipeline_fallback",
+                    policy_action_allowed=(
+                        policy_decision.automatic_recovery_allowed if policy_decision else False
+                    ),
+                    is_fallback=True,
+                    error=str(exc)
+                )
 
             # 5. Execution
             if policy_decision and policy_decision.automatic_recovery_allowed:
@@ -361,6 +377,11 @@ class RecoveryPipeline:
 
         # 8. Audit, last, so the record includes any customer contact.
         extra: dict = {"error": error_msg} if error_msg else {}
+        # Who chose what: the policy's own action, and whether the advisor
+        # replaced the action or moved the delay inside policy's bounds.
+        extra["action_source"] = action_source
+        extra["delay_source"] = delay_source
+        extra["policy_default_action"] = policy_default_action
         if outreach is not None and outreach.attempted:
             extra["outreach_delivered"] = outreach.delivered
             extra["outreach_reference"] = outreach.reference

@@ -736,6 +736,9 @@ class AuditLogger:
             reasoning_is_fallback=(
                 reasoning.is_fallback if reasoning is not None else None
             ),
+            action_source=(extra or {}).get("action_source"),
+            delay_source=(extra or {}).get("delay_source"),
+            policy_default_action=(extra or {}).get("policy_default_action"),
             outreach_delivered=(extra or {}).get("outreach_delivered"),
             outreach_reference=(extra or {}).get("outreach_reference"),
         )

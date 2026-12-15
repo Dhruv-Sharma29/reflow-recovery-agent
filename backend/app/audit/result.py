@@ -205,6 +205,17 @@ class AuditRecord(BaseModel):
             "rather than the model"
         ),
     )
+    action_source: str | None = Field(
+        default=None,
+        description="Who chose the action: 'policy' (its default) or 'model' (inside policy's set)",
+    )
+    delay_source: str | None = Field(
+        default=None, description="Who set the delay: 'policy' or 'model'"
+    )
+    policy_default_action: str | None = Field(
+        default=None,
+        description="The action policy chose before any advisor choice",
+    )
     outreach_delivered: bool | None = Field(
         default=None,
         description="Whether the customer was contacted; None when nobody was",

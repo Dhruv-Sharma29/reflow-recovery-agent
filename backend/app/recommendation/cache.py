@@ -55,6 +55,9 @@ class RecommendationCache:
         available_actions: Sequence[str] | None,
         observed_outcomes: Sequence[dict] | None,
         cooldown_window: dict | None,
+        approved_history: Any = None,
+        model_id: str = "",
+        prompt_version: str = "",
     ) -> str:
         """Everything that changes the answer, and nothing that does not.
 
@@ -78,6 +81,17 @@ class RecommendationCache:
             "actions": list(available_actions or []),
             "outcomes": list(observed_outcomes or []),
             "window": dict(cooldown_window or {}),
+            # The customer's approved history is in the prompt, so it is in
+            # the key: otherwise the first answer for an event shape would be
+            # served whatever the history said. Model and prompt version too,
+            # so a model or prompt change never serves an old answer.
+            "history": (
+                approved_history.model_dump(mode="json")
+                if approved_history is not None
+                else None
+            ),
+            "model": model_id,
+            "prompt": prompt_version,
         }
         raw = json.dumps(shape, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()

@@ -23,16 +23,17 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from app.nim_retry import NO_THINKING, finish_reason, with_retries
 
 from app.classifier.result import ClassificationResult
 from app.config import settings
 from app.models.payment_event import FailedTransactionEvent
-from app.policy.result import PolicyDecision
+from app.policy.result import PolicyAction, PolicyDecision
 from app.reasoning.cache import ExplanationCache
 from app.reasoning.result import FallbackReason, ReasoningResult
 
@@ -42,8 +43,8 @@ logger = logging.getLogger(__name__)
 # unreachable NIM endpoint fails over to the deterministic fallback quickly.
 _DEFAULT_TIMEOUT = 30.0
 
-_PROMPT_VERSION = "1.0.0"
-_SCHEMA_VERSION = "1.0.0"
+_PROMPT_VERSION = "2.0.0"
+_SCHEMA_VERSION = "2.0.0"
 
 
 # ---------------------------------------------------------------------------
@@ -85,87 +86,94 @@ def _build_user_prompt(
     payment_event: FailedTransactionEvent,
     classification: ClassificationResult,
     policy_decision: PolicyDecision,
+    choice: dict[str, Any] | None = None,
 ) -> str:
-    """Build the user prompt containing the structured context."""
+    """The structured context, minimised to enums, codes and rule ids.
+
+    No identifiers, amounts, attempt numbers or free text (the error
+    description is attacker-reachable through the webhook). That keeps
+    personal data away from the provider, keeps injected text out of the
+    prompt, and lets the cache key cover every input.
+    """
     return json.dumps(
         {
-            "payment_event": {
-                "event_id": payment_event.event_id,
-                "amount": payment_event.amount,
-                "currency": payment_event.currency,
+            "payment": {
                 "payment_method": payment_event.payment_method.value,
-                "error_code": payment_event.error_code,
-                "error_description": payment_event.error_description,
-                "attempt_number": payment_event.attempt_number,
                 "type": payment_event.type.value,
+                "error_code": payment_event.error_code,
+                "error_reason": payment_event.error_reason,
             },
             "classification": {
                 "category": classification.category.value,
-                "confidence": classification.confidence,
                 "rule_id": classification.rule_id,
-                "reason": classification.reason,
             },
             "policy_decision": {
                 "action": policy_decision.action.value,
                 "automatic_recovery_allowed": policy_decision.automatic_recovery_allowed,
-                "reason": policy_decision.reason,
                 "rule_id": policy_decision.rule_id,
                 "escalation_required": policy_decision.escalation_required,
-                "max_retries_for_category": policy_decision.max_retries_for_category,
-                "current_attempt": policy_decision.current_attempt,
-                "amount_limit": policy_decision.amount_limit,
+                "permitted_actions": [a.value for a in policy_decision.permitted_actions],
             },
+            # Who chose: policy's own default, or the advisor inside policy's
+            # set, so the explanation never credits policy with a model choice.
+            "choice": choice or {"action_source": "policy"},
         },
         indent=2,
+        sort_keys=True,
     )
 
 
-# Phrases that would make customer copy make a promise the policy has not
-# authorized. Cheaper and more predictable than asking the model twice.
-_UNSAFE_CUSTOMER_PHRASES = (
-    "refund",
-    "authorized",
-    "authorised",
-    "guarantee",
-    "guaranteed",
-    "we have charged",
-    "we will charge",
-)
+Line = Annotated[str, StringConstraints(strip_whitespace=True, max_length=600)]
 
 
-def _clean_optional(value: Any, *, max_chars: int = 600) -> str | None:
-    """Accept a non-empty string, else None.
+class ExplainerOutput(BaseModel):
+    """Exactly what the explainer may return. Anything else is a fallback.
 
-    An absent or malformed optional field must never fail the whole
-    explanation — it just does not appear.
+    Strict: no extra keys, no booleans or strings posing as numbers, nothing
+    repaired. ``customer_message`` is accepted for compatibility but never
+    used: customer copy comes from approved templates.
     """
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    return text[:max_chars]
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    recommendation: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+    explanation: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+    confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    root_cause_plain: Line | None = None
+    why_appropriate: Line | None = None
+    customer_message: Line | None = None
+    escalation_summary: Line | None = None
 
 
-def _clean_customer_message(value: Any) -> str | None:
-    """Customer copy, rejected outright if it over-promises.
+# Approved customer copy, one per action that asks the customer to act. Model
+# text never reaches a customer: an injected description cannot shape it, and
+# nothing in it can promise a refund, state an amount or name a deadline.
+CUSTOMER_TEMPLATES: dict[PolicyAction, str] = {
+    PolicyAction.TRIGGER_REAUTHORIZATION: (
+        "Your saved payment method needs to be confirmed again. "
+        "Please use the link we sent to re-authorise it."
+    ),
+    PolicyAction.RESEND_AUTH_PROMPT: (
+        "Your last payment could not be verified. "
+        "Please complete the verification step using the link we sent."
+    ),
+    PolicyAction.SWITCH_PAYMENT_METHOD: (
+        "Your last payment did not go through. "
+        "Please use the link we sent to pay with a different method."
+    ),
+    PolicyAction.SEND_PAYMENT_REMINDER: (
+        "A payment on your account is due. "
+        "Please use the link we sent to complete it."
+    ),
+    PolicyAction.SEND_CHECKOUT_LINK: (
+        "You left a payment unfinished. "
+        "You can complete it with the link we sent."
+    ),
+}
 
-    The model may not tell a customer that money moved or that a recovery
-    was approved — only the policy decides that, and the message is drafted
-    before any retry has run.
-    """
-    text = _clean_optional(value, max_chars=400)
-    if text is None:
-        return None
-    lowered = text.lower()
-    if any(phrase in lowered for phrase in _UNSAFE_CUSTOMER_PHRASES):
-        logger.warning("Rejected customer_message containing an unsafe promise")
-        return None
-    if any(ch.isdigit() for ch in text):
-        # Amounts and dates in customer copy are a compliance risk here.
-        logger.warning("Rejected customer_message containing digits")
-        return None
-    return text
+
+def customer_message_for(action: PolicyAction) -> str | None:
+    return CUSTOMER_TEMPLATES.get(action)
 
 
 def _build_fallback(
@@ -210,7 +218,7 @@ def _build_fallback(
             else "The failure could not be classified."
         ),
         why_appropriate=policy_decision.reason,
-        customer_message=None,
+        customer_message=customer_message_for(policy_decision.action),
         escalation_summary=(
             policy_decision.reason
             if policy_decision.escalation_required
@@ -250,18 +258,26 @@ def _parse_nim_response(
                 lines = lines[:-1]
             cleaned = "\n".join(lines).strip()
 
-        # Defense in depth: guard against authorization hallucinations
-        lower_cleaned = cleaned.lower()
-        if any(tok in lower_cleaned for tok in ("authorize", "approve ₹", "approved")):
-            logger.warning("NIM output contained authorization tokens; stripping them")
-            cleaned = cleaned.replace("authorize", "[REDACTED]")
-            cleaned = cleaned.replace("Authorize", "[REDACTED]")
-            cleaned = cleaned.replace("approved", "[REDACTED]")
-            cleaned = cleaned.replace("Approved", "[REDACTED]")
-
-        parsed = json.loads(cleaned)
-    except (json.JSONDecodeError, TypeError, AttributeError, ValueError) as exc:
-        logger.warning("API returned unparseable content: %s", exc)
+        output = ExplainerOutput.model_validate_json(cleaned)
+    except ValidationError as exc:
+        not_json = any(err["type"] == "json_invalid" for err in exc.errors())
+        fields = sorted({".".join(map(str, err["loc"])) or "body" for err in exc.errors()})
+        logger.warning("Explainer output failed validation on %s", fields)
+        return _build_fallback(
+            policy_decision,
+            model_id,
+            "Malformed model output: not valid JSON"
+            if not_json
+            else f"Model output failed the explainer schema on: {', '.join(fields)}",
+            classification=classification,
+            fallback_reason=(
+                FallbackReason.INVALID_JSON_RESPONSE
+                if not_json
+                else FallbackReason.INVALID_MODEL_RESPONSE
+            ),
+        )
+    except (TypeError, AttributeError, ValueError) as exc:
+        logger.warning("API returned unusable content: %s", exc)
         return _build_fallback(
             policy_decision,
             model_id,
@@ -270,65 +286,21 @@ def _parse_nim_response(
             fallback_reason=FallbackReason.INVALID_JSON_RESPONSE,
         )
 
-    # The response must be a JSON object; a list/scalar is not a valid reply.
-    if not isinstance(parsed, dict):
-        return _build_fallback(
-            policy_decision,
-            model_id,
-            f"Model output was not a JSON object (got {type(parsed).__name__})",
-            classification=classification,
-            fallback_reason=FallbackReason.INVALID_MODEL_RESPONSE,
-        )
-
-    # Validate required fields
-    recommendation = parsed.get("recommendation")
-    explanation = parsed.get("explanation")
-    confidence = parsed.get("confidence")
-
-    if not isinstance(recommendation, str) or not recommendation.strip():
-        return _build_fallback(
-            policy_decision,
-            model_id,
-            "Model output missing 'recommendation' field",
-            classification=classification,
-            fallback_reason=FallbackReason.INVALID_MODEL_RESPONSE,
-        )
-    if not isinstance(explanation, str) or not explanation.strip():
-        return _build_fallback(
-            policy_decision,
-            model_id,
-            "Model output missing 'explanation' field",
-            classification=classification,
-            fallback_reason=FallbackReason.INVALID_MODEL_RESPONSE,
-        )
-
-    try:
-        confidence_val = float(confidence)
-        if not (0.0 <= confidence_val <= 1.0):
-            raise ValueError("confidence out of range")
-    except (TypeError, ValueError):
-        return _build_fallback(
-            policy_decision,
-            model_id,
-            f"Model output has invalid 'confidence' value: {confidence!r}",
-            classification=classification,
-            fallback_reason=FallbackReason.INVALID_MODEL_RESPONSE,
-        )
-
     # SAFETY: The reasoning layer MUST NOT upgrade a policy denial to allowed.
-    # policy_action_allowed is ALWAYS copied from the policy engine.
+    # policy_action_allowed is ALWAYS copied from the policy engine. Text is
+    # never edited to "fix" it: a reply either validates or is discarded.
     return ReasoningResult(
         success=True,
-        recommendation=recommendation.strip(),
-        explanation=explanation.strip(),
-        confidence=confidence_val,
+        recommendation=output.recommendation,
+        explanation=output.explanation,
+        confidence=output.confidence,
         model_id=model_id,
         policy_action_allowed=policy_decision.automatic_recovery_allowed,
         is_fallback=False,
-        root_cause_plain=_clean_optional(parsed.get("root_cause_plain")),
-        why_appropriate=_clean_optional(parsed.get("why_appropriate")),
-        customer_message=_clean_customer_message(parsed.get("customer_message")),
-        escalation_summary=_clean_optional(parsed.get("escalation_summary")),
+        root_cause_plain=output.root_cause_plain or None,
+        why_appropriate=output.why_appropriate or None,
+        customer_message=customer_message_for(policy_decision.action),
+        escalation_summary=output.escalation_summary or None,
         error=None,
     )
 
@@ -394,6 +366,7 @@ class RecoveryReasoner:
         payment_event: FailedTransactionEvent,
         classification: ClassificationResult,
         policy_decision: PolicyDecision,
+        choice: dict[str, Any] | None = None,
     ) -> ReasoningResult:
         """Produce a structured reasoning explanation for a recovery decision.
 
@@ -428,8 +401,11 @@ class RecoveryReasoner:
                 fallback_reason=FallbackReason.POLICY_DECISION_MISSING,
             )
 
-        # Check cache before doing any network/prompt work
-        cached_result = self.cache.get(payment_event, classification, policy_decision)
+        user_prompt = _build_user_prompt(
+            payment_event, classification, policy_decision, choice
+        )
+        cache_key = self.cache.build_key(self._model, _PROMPT_VERSION, user_prompt)
+        cached_result = self.cache.get(cache_key)
         if cached_result is not None:
             return cached_result
 
@@ -445,10 +421,6 @@ class RecoveryReasoner:
                 classification=classification,
                 fallback_reason=FallbackReason.API_KEY_UNAVAILABLE,
             )
-
-        user_prompt = _build_user_prompt(
-            payment_event, classification, policy_decision
-        )
 
         payload = {
             "model": self._model,
@@ -542,6 +514,6 @@ class RecoveryReasoner:
             result.latency_ms = latency_ms
 
         # Cache successful results (the cache.put method itself skips failures)
-        self.cache.put(payment_event, classification, policy_decision, result)
+        self.cache.put(cache_key, result)
         
         return result

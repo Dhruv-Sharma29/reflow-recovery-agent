@@ -36,6 +36,10 @@ FailedTransactionEvent
         │                 window (0.5×–3× the default). Outside it is
         │                 discarded, never clamped.
         │
+   4c. Explainer   (NIM)  runs after both choices and is told who made them.
+        │                 Sees enums, codes and rule ids only: no amounts,
+        │                 identifiers or free text.
+        │
    5. Executor            only policy-authorised actions. Reserves the key in
         │                 the ledger before running, refusing past the
         │                 per-payment cap or inside the cooldown. Deferred
@@ -49,8 +53,19 @@ FailedTransactionEvent
                           includes any customer contact.
 ```
 
-`action_source` and `delay_source` record whether policy or the model chose,
-so the audit trail says who decided what.
+`action_source`, `delay_source` and `policy_default_action` are written to
+every audit record, so the trail says what policy chose and whether the model
+replaced the action or moved the delay.
+
+Both model replies are validated against strict Pydantic schemas
+(`ExplainerOutput`, `AdvisorOutput`: no extra keys, no booleans posing as
+numbers, a delay is a non-negative whole number). A reply that fails is
+discarded and the deterministic fallback stands; nothing is clamped,
+redacted or repaired. Customer copy is never model text: it comes from
+`CUSTOMER_TEMPLATES`, one approved message per customer action. The
+explainer cache key is a hash of the whole prompt plus model id and prompt
+version; the advisor key adds the customer's approved history, model and
+prompt version.
 
 ---
 
@@ -183,6 +198,9 @@ escalated for manual handling and never retried automatically.
 | UPI AutoPay is never scheduled in NPCI peak hours | `next_upi_autopay_slot` moves a UPI mandate charge out of 10:00–13:00 and 17:00–21:30 IST when it is scheduled |
 | No unattended debit needs the customer's extra authentication | `AUTO_RECOVERY_AMOUNT_LIMIT` is capped at ₹15,000 (RBI E-mandate Framework 2026 cl. 8(a); NPCI UPI circular cl. 14.13) in config and again in the policy engine |
 | A customer is not charged or messaged once per invoice | Ledger reservation counts charges per token (4 / 30 days) and messages per customer (1 / 24h); past either, `needs_review` opens an escalation |
+| One customer's explanation is never served to another | The explainer prompt has no amounts, ids or free text, and its cache key hashes the whole prompt with model and prompt version |
+| Model text never reaches a customer | Customer messages come from `CUSTOMER_TEMPLATES`; the model's `customer_message` is ignored |
+| A malformed model reply changes nothing | Strict `ExplainerOutput` / `AdvisorOutput` schemas; any violation is a fallback, never repaired |
 | Untrusted input is never believed | The event's own `failure_category` is ignored; the classifier decides |
 | Inputs have a size and a shape | Ids ≤128 chars, error code ≤64, description ≤1024 (webhook text is truncated, not refused), amount ≤ ₹1,000 crore, attempt ≤100, email and E.164 phone patterns, unknown fields refused; bodies over 64 KiB get 413 before parsing |
 | The audit trail cannot be quietly edited | Hash chain: each record stores the previous record's hash, keyed with `AUDIT_HMAC_KEY` (HMAC-SHA256) so a rewrite needs the key, not just the file. `GET /audit/verify` recomputes it on demand |
@@ -219,6 +237,11 @@ for the mock-executor demo only.
 
 ### Known gaps
 
+- **The advisor prompt still carries the amount, event id and error
+  description.** Only the explainer was minimised; the description reaches the
+  advisor, though its output can only pick inside policy's set.
+- **The 0.7 confidence gate is self-reported and uncalibrated.** Replacing it
+  with a measured signal is Phase 3 work.
 - **Nothing stops the receivables ladder when the invoice is paid.** There is
   no live receivables source yet, so no payment signal cancels the pending
   rungs; a paid invoice would keep getting reminders until a reset.

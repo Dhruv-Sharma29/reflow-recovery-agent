@@ -11,9 +11,10 @@ import json
 import logging
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from app.nim_retry import NO_THINKING, finish_reason, with_retries
 from app.recommendation.cache import RecommendationCache
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 _SHARED_CACHE = RecommendationCache()
 
 _DEFAULT_TIMEOUT = 30.0
-_PROMPT_VERSION = "1.2.0"
+_PROMPT_VERSION = "1.3.0"
 
 _SYSTEM_PROMPT = """\
 You are a revenue-recovery advisor inside a bounded payment system.
@@ -163,6 +164,29 @@ def _fallback(
     )
 
 
+class AdvisorOutput(BaseModel):
+    """Exactly what the advisor may return. Anything else is a fallback.
+
+    Strict: no extra keys, booleans are not numbers, a delay is a whole
+    non-negative number of seconds or absent. Nothing is clamped or repaired:
+    a value outside the schema discards the whole reply, and the policy
+    default stands.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    revenue_at_risk: bool
+    risk_score: Annotated[float, Field(ge=0.0, le=1.0)]
+    confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    suggested_cause: FailureCategory | None = None
+    suggested_action: PolicyAction | None = None
+    suggested_delay_seconds: Annotated[int, Field(ge=0)] | None = None
+    evidence: Annotated[
+        list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)]],
+        Field(max_length=5),
+    ] = []
+
+
 def _parse_response(
     raw_body: dict[str, Any],
     model_id: str,
@@ -175,66 +199,22 @@ def _parse_response(
         if cleaned.startswith("```"):
             lines = cleaned.splitlines()
             cleaned = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:]).strip()
-        parsed = json.loads(cleaned)
-    except (IndexError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
+        output = AdvisorOutput.model_validate_json(cleaned)
+    except ValidationError as exc:
+        fields = sorted({".".join(map(str, e["loc"])) or "body" for e in exc.errors()})
+        raise ValueError(f"Model output failed the advisor schema on: {', '.join(fields)}") from exc
+    except (IndexError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"Malformed model output: {exc}") from exc
-
-    if not isinstance(parsed, dict):
-        raise ValueError("Model output was not a JSON object")
-
-    revenue_at_risk = parsed.get("revenue_at_risk")
-    risk_score = parsed.get("risk_score")
-    confidence = parsed.get("confidence")
-    if not isinstance(revenue_at_risk, bool):
-        raise ValueError("revenue_at_risk must be a boolean")
-
-    try:
-        risk_score = float(risk_score)
-        confidence = float(confidence)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("risk_score and confidence must be numbers") from exc
-    if not 0.0 <= risk_score <= 1.0 or not 0.0 <= confidence <= 1.0:
-        raise ValueError("risk_score and confidence must be between 0 and 1")
-
-    def parse_enum(value: Any, enum_type: type[Enum], field: str):
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise ValueError(f"{field} must be a string or null")
-        try:
-            return enum_type(value)
-        except ValueError as exc:
-            raise ValueError(f"Unsupported {field}: {value}") from exc
-
-    suggested_cause = parse_enum(
-        parsed.get("suggested_cause"), FailureCategory, "suggested_cause"
-    )
-    suggested_action = parse_enum(
-        parsed.get("suggested_action"), PolicyAction, "suggested_action"
-    )
-    # A malformed delay must not sink an otherwise valid recommendation: the
-    # policy default is always a safe answer, so an unusable value becomes None.
-    raw_delay = parsed.get("suggested_delay_seconds")
-    try:
-        suggested_delay = (
-            None if raw_delay is None else max(0, int(raw_delay))
-        )
-    except (TypeError, ValueError):
-        suggested_delay = None
-
-    evidence = parsed.get("evidence", [])
-    if not isinstance(evidence, list) or not all(isinstance(item, str) for item in evidence):
-        raise ValueError("evidence must be a list of strings")
 
     return RecoveryRecommendation(
         success=True,
-        revenue_at_risk=revenue_at_risk,
-        risk_score=risk_score,
-        suggested_cause=suggested_cause,
-        suggested_action=suggested_action,
-        confidence=confidence,
-        suggested_delay_seconds=suggested_delay,
-        evidence=[item.strip()[:240] for item in evidence[:5] if item.strip()],
+        revenue_at_risk=output.revenue_at_risk,
+        risk_score=output.risk_score,
+        suggested_cause=output.suggested_cause,
+        suggested_action=output.suggested_action,
+        confidence=output.confidence,
+        suggested_delay_seconds=output.suggested_delay_seconds,
+        evidence=[item for item in output.evidence if item],
         model_id=model_id,
         is_fallback=False,
         prompt_version=_PROMPT_VERSION,
@@ -294,6 +274,9 @@ class RecoveryRecommender:
             available_actions,
             observed_outcomes,
             cooldown_window,
+            approved_history=approved_history,
+            model_id=self._model,
+            prompt_version=_PROMPT_VERSION,
         )
         cached = self._cache.get(cache_key)
         if cached is not None:
