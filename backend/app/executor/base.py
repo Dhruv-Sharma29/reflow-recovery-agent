@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
+from app.errors import reference
 from app.persistence.store import RecoveryStateStore
 from app.policy.engine import (
     INSTRUMENT_WINDOW_SECONDS,
@@ -228,7 +229,7 @@ class RecoveryExecutor(abc.ABC):
                 event_id=event_id,
                 executed=False,
                 idempotency_key="",
-                error=f"Idempotency key computation failed: {exc}",
+                error=reference("Idempotency key computation", exc),
                 reason="Cannot execute without a valid idempotency key",
                 timestamp=now,
             )
@@ -338,7 +339,7 @@ class RecoveryExecutor(abc.ABC):
                 return refused(
                     ExecutionStatus.FAILED,
                     "The execution ledger was unavailable, so nothing was executed",
-                    error=f"Ledger reservation failed: {exc}",
+                    error=reference("Ledger reservation", exc),
                 )
             if verdict == "duplicate":
                 prior_row = self._state_store.get_execution(idem_key) or {}
@@ -387,7 +388,7 @@ class RecoveryExecutor(abc.ABC):
                 executed=False,
                 execution_id=execution_id,
                 idempotency_key=idem_key,
-                error=f"Execution exception: {exc}",
+                error=reference("Execution", exc),
                 reason="The recovery action raised an unexpected error",
                 payment_status="failed",
                 amount_recovered=0,

@@ -32,6 +32,7 @@ from pydantic import ValidationError
 from app.dashboard_models import DashboardResponse, AuditLogResponse, _pipeline_to_response
 
 from app.config import settings
+from app.errors import reference
 
 from app.audit.result import AuditOutcome, AuditRecord
 from app.audit.store import AuditLogger
@@ -189,12 +190,7 @@ def _internal_error(what: str, exc: Exception) -> HTTPException:
     Exception text can carry SQL, file paths, upstream responses or payload
     fragments, none of which belong in a response body.
     """
-    reference = uuid.uuid4().hex[:12]
-    logger.error("%s failed [ref %s]: %s", what, reference, exc, exc_info=exc)
-    return HTTPException(
-        status_code=500,
-        detail=f"{what} failed (reference {reference}); the server log has the detail.",
-    )
+    return HTTPException(status_code=500, detail=reference(what, exc))
 
 
 def _require_non_production(what: str) -> None:

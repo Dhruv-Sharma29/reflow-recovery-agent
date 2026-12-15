@@ -21,6 +21,7 @@ from app.recommendation.cache import RecommendationCache
 
 from app.classifier.result import ClassificationResult
 from app.config import settings
+from app.errors import reference
 from app.models.payment_event import FailedTransactionEvent, FailureCategory
 from app.policy.result import PolicyAction
 from app.recommendation.result import (
@@ -375,6 +376,6 @@ class RecoveryRecommender:
                 payment_event,
                 classification,
                 self._model,
-                f"Unexpected error: {exc}",
+                reference("NIM recommendation call", exc),
                 RecommendationFallbackReason.NETWORK_FAILURE,
             )

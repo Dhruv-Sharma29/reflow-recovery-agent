@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.errors import reference
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,7 @@ def check_credentials(timeout: float = 10.0) -> dict[str, Any]:
             **base,
             "status": "error",
             "reachable": False,
-            "detail": f"Unexpected error contacting Razorpay: {exc}",
+            "detail": reference("Contacting Razorpay", exc),
         }
 
     if response.status_code == 200:

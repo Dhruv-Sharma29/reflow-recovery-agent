@@ -353,3 +353,22 @@ def test_a_failed_webhook_does_not_echo_the_exception(monkeypatch):
     assert resp.status_code == 500
     assert "/data/secret" not in resp.text
     assert "reference" in resp.json()["detail"]
+
+
+def test_a_failed_execution_does_not_echo_the_exception_in_a_200(monkeypatch):
+    """/process returns the execution result; its error must not carry internals."""
+    from app.executor.mock import MockExecutor
+
+    def explode(self, **kwargs):
+        raise RuntimeError("psycopg: password=hunter2 at /srv/secret")
+
+    monkeypatch.setattr(MockExecutor, "_do_execute", explode)
+    resp = client.post(
+        "/api/dashboard/process",
+        json=_make_event_payload(event_id="evt_leak_200", payment_id="pay_leak_200",
+                                 error_code="GATEWAY_ERROR",
+                                 error_description="Gateway timed out"),
+    )
+    assert resp.status_code == 200
+    assert "hunter2" not in resp.text
+    assert "/srv/secret" not in resp.text

@@ -33,6 +33,7 @@ from app.nim_retry import NO_THINKING, finish_reason, with_retries
 
 from app.classifier.result import ClassificationResult
 from app.config import settings
+from app.errors import reference
 from app.models.payment_event import FailedTransactionEvent
 from app.policy.result import PolicyAction, PolicyDecision
 from app.reasoning.cache import ExplanationCache
@@ -541,7 +542,7 @@ class RecoveryReasoner:
             return _build_fallback(
                 policy_decision,
                 self._model,
-                f"Unexpected error: {exc}",
+                reference("NIM reasoning call", exc),
                 classification=classification,
                 fallback_reason=FallbackReason.NETWORK_FAILURE,
             )

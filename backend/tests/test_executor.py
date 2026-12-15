@@ -619,7 +619,9 @@ class TestEdgeCases:
         result = executor.execute(event, allowed)
         assert result.status == ExecutionStatus.FAILED
         assert result.executed is False
-        assert "Kaboom" in result.error
+        # The exception goes to the log under a reference, never into the result.
+        assert "Kaboom" not in result.error
+        assert "reference" in result.error
 
     def test_execution_id_is_unique(self, executor):
         """Different executions get different execution IDs."""

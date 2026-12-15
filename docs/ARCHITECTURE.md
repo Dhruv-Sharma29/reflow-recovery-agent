@@ -199,7 +199,7 @@ escalated for manual handling and never retried automatically.
 | A customer is contacted once per real execution | Outreach only on `success`, which happens at most once per key |
 | High-value payments are never auto-retried | Amount cap in policy, **re-checked independently in the executor** |
 | The audit log holds no raw customer id | `customer_ref` is HMAC-SHA256 of the id under `AUDIT_HMAC_KEY` (domain-separated from the chain), so it groups repeats but cannot be reversed by hashing every id |
-| A failure does not expose internals | 500 responses and the stream's error frame carry a reference id; the exception is logged under that id, never returned |
+| A failure does not expose internals | 500 responses, the stream's error frame, and every result field that records an unexpected exception (execution, reasoning, recommendation, outreach, audit write, Razorpay check) carry a reference from `app/errors.py`; the exception is logged under it, never returned |
 | A hard decline is never retried on the same instrument | `hard_decline` permits only `switch_payment_method` or `trigger_reauthorization`; `test_razorpay_reasons.py` checks every mapped reason |
 | Reflow does not retry on top of Razorpay Subscriptions | A subscription invoice failure gets `no_action` until `subscription.halted`; checked end to end through the webhook |
 | An inactive mandate is never charged | Expired, paused or cancelled mandates permit `trigger_reauthorization` only |

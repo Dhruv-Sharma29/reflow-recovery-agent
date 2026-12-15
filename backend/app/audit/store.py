@@ -27,6 +27,7 @@ from typing import Any
 from app.audit.result import AuditOutcome, AuditRecord, AuditWriteResult
 from app.classifier.result import ClassificationResult
 from app.config import settings
+from app.errors import reference
 from app.db import connect, resolve_sqlite_path
 from app.escalation.result import EscalationResult, EscalationStatus
 from app.executor.result import ExecutionResult, ExecutionStatus
@@ -289,7 +290,7 @@ class AuditLogger:
             return AuditWriteResult(
                 recorded=False,
                 audit_id=None,
-                error=str(exc),
+                error=reference("Audit write", exc),
                 authorizes_recovery=False,
                 record=None,
             )
@@ -325,7 +326,7 @@ class AuditLogger:
                 "valid": False,
                 "records_checked": 0,
                 "broken_at": None,
-                "reason": f"Could not read the audit log: {exc}",
+                "reason": reference("Reading the audit log", exc),
             }
 
         keyed = bool(settings.audit_hmac_key.get_secret_value())

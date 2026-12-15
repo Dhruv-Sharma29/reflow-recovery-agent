@@ -52,6 +52,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.errors import reference
 from app.executor.base import ExecOutcome, RecoveryExecutor, compute_idempotency_key
 from app.models.payment_event import FailedTransactionEvent, RazorpayContext
 from app.policy.result import CHARGE_ACTIONS, PolicyAction, PolicyDecision
@@ -442,7 +443,7 @@ class RazorpayTestExecutor(RecoveryExecutor):
             )
             return {}, ExecOutcome(
                 success=False,
-                error=f"Unexpected Razorpay error on {path}: {exc}",
+                error=reference(f"Razorpay {path}", exc),
                 payment_status="failed",
                 amount_recovered=0,
                 simulated=False,

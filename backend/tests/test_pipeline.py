@@ -220,7 +220,8 @@ class TestPipelineEndToEnd:
         # Pipeline catches exception, uses fallback reasoning, STILL executes if policy allowed
         assert result.reasoning.is_fallback is True
         assert result.reasoning.success is False
-        assert "NIM offline" in result.reasoning.error
+        assert "NIM offline" not in result.reasoning.error
+        assert "reference" in result.reasoning.error
         
         assert result.policy_decision.automatic_recovery_allowed is True
         assert result.execution.executed is True

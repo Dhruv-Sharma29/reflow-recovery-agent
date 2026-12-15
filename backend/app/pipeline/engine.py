@@ -21,6 +21,7 @@ from app.escalation.handler import EscalationHandler
 from app.executor.base import RecoveryExecutor
 from app.executor.result import ExecutionResult, ExecutionStatus
 from app.models.payment_event import FailedTransactionEvent
+from app.errors import reference
 from app.outreach.dispatcher import OutreachResult, SimulatedOutreachDispatcher
 from app.persistence.store import RecoveryStateStore
 from app.pipeline.result import PipelineResult
@@ -165,7 +166,7 @@ class RecoveryPipeline:
                         model_id="pipeline_fallback",
                         is_fallback=True,
                         fallback_reason=RecommendationFallbackReason.PIPELINE_FAILURE,
-                        error=str(exc),
+                        error=reference("Recommendation", exc),
                     )
 
             # 3. Policy Evaluation
@@ -278,14 +279,14 @@ class RecoveryPipeline:
                 reasoning = ReasoningResult(
                     success=False,
                     recommendation="Fallback due to pipeline reasoning exception",
-                    explanation=f"Exception: {exc}",
+                    explanation="The explanation step failed; the policy decision stands.",
                     confidence=0.0,
                     model_id="pipeline_fallback",
                     policy_action_allowed=(
                         policy_decision.automatic_recovery_allowed if policy_decision else False
                     ),
                     is_fallback=True,
-                    error=str(exc)
+                    error=reference("Reasoning", exc),
                 )
 
             # 5. Execution
@@ -321,7 +322,7 @@ class RecoveryPipeline:
                         executed=False,
                         execution_id=None,
                         idempotency_key=f"error:{payment_id}:{action_attempted}",
-                        error=f"Executor raised unexpectedly: {exc}",
+                        error=reference("Executor", exc),
                         reason="Execution failed catastrophically; escalating for manual review.",
                     )
             else:
@@ -375,7 +376,7 @@ class RecoveryPipeline:
                 logger.warning("Pipeline: Outreach boundary failed: %s", exc)
                 outreach = OutreachResult(
                     attempted=True, delivered=False,
-                    reason=f"Outreach failed: {exc}",
+                    reason=reference("Outreach", exc),
                 )
 
         # 8. Audit, last, so the record includes any customer contact.
@@ -544,7 +545,7 @@ class RecoveryPipeline:
                         escalation=None,
                         audit_write=None,
                         final_outcome=AuditOutcome.AUDIT_FAILED,
-                        error=str(exc),
+                        error=reference("Pipeline", exc),
                         timestamp=datetime.now(timezone.utc),
                     )
                 if on_result is not None:
