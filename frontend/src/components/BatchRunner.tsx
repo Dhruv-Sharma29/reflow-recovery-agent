@@ -15,6 +15,8 @@ interface BatchRunnerProps {
   running: boolean;
   onRun: (count: number, runScheduler: boolean, explain: boolean) => void;
   onReset: () => void;
+  /** Stops a running batch; the server then skips what it has not started. */
+  onCancel?: () => void;
   lastRunSeconds?: number | null;
   lastRunCount?: number | null;
   /** False in production, where the server refuses Reset. */
@@ -42,6 +44,7 @@ export default function BatchRunner({
   running,
   onRun,
   onReset,
+  onCancel,
   lastRunSeconds,
   lastRunCount,
   canReset = true,
@@ -162,6 +165,16 @@ export default function BatchRunner({
         {running && <span className="btn__spinner" aria-hidden="true" />}
         {running ? "Running…" : "Run batch"}
       </button>
+      {running && onCancel && (
+        <button
+          type="button"
+          className="btn btn--ghost"
+          onClick={onCancel}
+          data-testid="cancel-batch-btn"
+        >
+          Cancel
+        </button>
+      )}
     </div>
   );
 }

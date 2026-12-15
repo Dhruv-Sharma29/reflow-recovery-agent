@@ -6,9 +6,9 @@
 ![fastapi](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![react](https://img.shields.io/badge/frontend-React%2019-149eca?logo=react&logoColor=white)
 ![executor](https://img.shields.io/badge/default%20executor-simulated-lightgrey)
-![tests](https://img.shields.io/badge/tests-1139%20passing-1c8a5e)
-![backend](https://img.shields.io/badge/backend-933-1c8a5e)
-![frontend](https://img.shields.io/badge/frontend-206-1c8a5e)
+![tests](https://img.shields.io/badge/tests-1149%20passing-1c8a5e)
+![backend](https://img.shields.io/badge/backend-936-1c8a5e)
+![frontend](https://img.shields.io/badge/frontend-213-1c8a5e)
 ![e2e](https://img.shields.io/badge/end--to--end-14-1c8a5e)
 
 Reflow detects revenue at risk, decides what to do about it, and — crucially —
@@ -66,7 +66,7 @@ Keys come in two tiers, because the frontend's key is public:
 | --- | --- | --- |
 | `POST` | `/api/dashboard/process` | Process one validated payment event |
 | `POST` | `/api/dashboard/run-batch` | Process N fresh synthetic failures and report measured recovery |
-| `GET` | `/api/dashboard/run-batch/stream` | The same batch as server-sent events, one frame per case |
+| `POST` | `/api/dashboard/run-batch/stream` | The same batch as server-sent events, one frame per case; same 1–500 limit, stops when the client leaves |
 | `POST` | `/api/dashboard/golden-path` | Run a fixed below-cap insufficient-funds event |
 | `POST` | `/api/dashboard/run-scheduled` | Execute deferred retries whose cooldown has elapsed (`?now=` skips the wait outside production only) |
 | `GET` | `/api/dashboard/scheduled` | List scheduled retry jobs |
@@ -213,12 +213,12 @@ cd ../frontend && npm test && npm run build
 npx playwright test          # contrast and layout, needs the dev server
 ```
 
-**1139 unit tests**, last run locally on 2026-12-15:
+**1149 unit tests**, last run locally on 2026-12-15:
 
 | Suite | Result |
 | --- | --- |
-| Backend (pytest) | **933 passed**, 2 deselected |
-| Frontend (vitest) | **206 passed** |
+| Backend (pytest) | **936 passed**, 2 deselected |
+| Frontend (vitest) | **213 passed** |
 | End-to-end (Playwright) | **14 passed**, against a live API |
 | Production build | successful |
 

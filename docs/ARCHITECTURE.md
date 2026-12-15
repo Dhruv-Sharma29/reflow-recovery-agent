@@ -368,10 +368,14 @@ for the mock-executor demo only.
 React 19 + Vite + TypeScript, no UI library. Custom five-token design system.
 Three views: Overview, Cases, Agent.
 
-Batches stream over SSE (`/run-batch/stream`), one frame per case as the
-pipeline finishes it, so a run with live reasoning reads as work in progress
-rather than a long silence.
+Batches stream over SSE (`POST /run-batch/stream`, same 1–500 limit as the
+plain batch), one frame per case as the pipeline finishes it, with a keep-alive
+comment every 15 seconds. When the client disconnects the server stops: events
+not yet started are skipped. The client cancels with a button, aborts after 60
+seconds of silence, accepts `\r\n`, skips a malformed frame rather than losing
+the batch, and falls back to the blocking batch only if the stream never
+started, because a fallback after that would run a second, different batch.
 
-200 unit tests plus 14 Playwright checks, including WCAG AA contrast sampling
-of every visible text node in both themes and layout regression at six
-viewport widths.
+Unit tests plus 14 Playwright checks, including WCAG AA contrast sampling of
+every visible text node in both themes and layout regression at six viewport
+widths.

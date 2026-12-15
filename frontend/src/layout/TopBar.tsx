@@ -18,6 +18,7 @@ interface TopBarProps {
   running: boolean;
   onRun: (count: number, runScheduler: boolean, explain: boolean) => void;
   onReset: () => void;
+  onCancel?: () => void;
   canReset?: boolean;
   lastRunSeconds?: number | null;
   lastRunCount?: number | null;
@@ -49,6 +50,7 @@ export default function TopBar({
   running,
   onRun,
   onReset,
+  onCancel,
   canReset = true,
   lastRunSeconds,
   lastRunCount,
@@ -111,6 +113,7 @@ export default function TopBar({
           running={running}
           onRun={onRun}
           onReset={onReset}
+          onCancel={onCancel}
           canReset={canReset}
           lastRunSeconds={lastRunSeconds}
           lastRunCount={lastRunCount}

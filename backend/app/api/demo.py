@@ -10,7 +10,7 @@ import random
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -74,10 +74,16 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# The streamed batch and the plain one accept the same sizes, so a count the
+# UI allows never silently falls back to the blocking call.
+MAX_BATCH = 500
+# A comment frame this often keeps proxies from closing a quiet stream.
+HEARTBEAT_SECONDS = 15
+
 
 @router.post("/run-batch", dependencies=[Depends(batch_limit)])
 def run_batch(
-    count: int = Query(default=25, ge=1, le=500, description="Events to process"),
+    count: int = Query(default=25, ge=1, le=MAX_BATCH, description="Events to process"),
     run_scheduler: bool = Query(
         default=True,
         description="Run deferred retries to completion before measuring",
@@ -120,9 +126,10 @@ def run_batch(
 _STREAM_DONE = object()
 
 
-@router.get("/run-batch/stream", dependencies=[Depends(batch_limit)])
+@router.post("/run-batch/stream", dependencies=[Depends(batch_limit)])
 def run_batch_stream(
-    count: int = Query(10, ge=1, le=200),
+    request: Request,
+    count: int = Query(10, ge=1, le=MAX_BATCH),
     seed: int | None = Query(None),
     run_scheduler: bool = Query(True),
     explain: bool = Query(False),
@@ -136,6 +143,7 @@ def run_batch_stream(
     """
     acquire_batch_slot()
     frames: queue.Queue[Any] = queue.Queue()
+    stop = threading.Event()
     try:
         store = _isolated_store()
         pipeline = _arm_pipeline(store, live_llm=explain)
@@ -147,7 +155,7 @@ def run_batch_stream(
         try:
             summary = _execute_batch(
                 count, seed, run_scheduler, explain, pipeline,
-                on_event=frames.put, state_store=store,
+                on_event=frames.put, state_store=store, should_stop=stop.is_set,
             )
             frames.put(("summary", summary))
         except Exception as exc:  # noqa: BLE001
@@ -162,18 +170,30 @@ def run_batch_stream(
     worker = threading.Thread(target=_run, name="run-batch-stream", daemon=True)
     worker.start()
 
-    def _frames() -> Iterator[str]:
-        yield _sse("start", {"count": count, "seed": seed, "explain": explain})
-        while True:
-            frame = frames.get()
-            if frame is _STREAM_DONE:
-                break
-            if isinstance(frame, tuple):
-                name, payload = frame
-                yield _sse(name, payload)
-            else:
-                yield _sse("case", frame)
-        worker.join(timeout=5)
+    async def _frames() -> AsyncIterator[str]:
+        try:
+            yield _sse("start", {"count": count, "seed": seed, "explain": explain})
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    frame = await run_in_threadpool(
+                        frames.get, True, HEARTBEAT_SECONDS
+                    )
+                except queue.Empty:
+                    yield ": keep-alive\n\n"
+                    continue
+                if frame is _STREAM_DONE:
+                    break
+                if isinstance(frame, tuple):
+                    name, payload = frame
+                    yield _sse(name, payload)
+                else:
+                    yield _sse("case", frame)
+        finally:
+            # The client left or the run ended: either way the worker skips
+            # every event it has not started, instead of running unwatched.
+            stop.set()
 
     return StreamingResponse(
         _frames(),

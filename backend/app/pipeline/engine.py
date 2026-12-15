@@ -526,6 +526,7 @@ class RecoveryPipeline:
         events: list[FailedTransactionEvent],
         max_workers: int = 5,
         on_result: Callable[[FailedTransactionEvent, PipelineResult | None], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[PipelineResult | None]:
         """Process a batch of events with bounded concurrency.
 
@@ -543,6 +544,9 @@ class RecoveryPipeline:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             def _safe_process(ev: FailedTransactionEvent) -> PipelineResult | None:
                 result: PipelineResult | None
+                # Nobody is listening any more: skip what has not started.
+                if should_stop is not None and should_stop():
+                    return None
                 try:
                     result = self.process(ev)
                 except Exception as exc:

@@ -210,6 +210,7 @@ def _execute_batch(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     *,
     state_store: RecoveryStateStore,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Run one batch through the given pipeline and summarise it.
 
@@ -298,7 +299,10 @@ def _execute_batch(
         on_event(_progress_record(next(progress_index), len(events), event, result))
 
     results = pipeline.process_batch(
-        events, max_workers=5, on_result=_report if on_event else None
+        events,
+        max_workers=5,
+        on_result=_report if on_event else None,
+        should_stop=should_stop,
     )
 
     for event, result in zip(events, results):

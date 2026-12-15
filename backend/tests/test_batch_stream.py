@@ -22,7 +22,7 @@ def _drain(count: int = 8, seed: int = 5, **extra) -> tuple[list, list]:
     summaries: list[dict] = []
     name: str | None = None
     with client.stream(
-        "GET",
+        "POST",
         "/api/dashboard/run-batch/stream",
         params={"count": count, "seed": seed, **extra},
     ) as response:
@@ -88,3 +88,32 @@ class TestBatchStream:
             "restraint",
         ):
             assert summaries[0][key] == plain[key], key
+
+
+
+def test_the_stream_and_the_plain_batch_accept_the_same_sizes():
+    """The UI allows 500; the stream used to stop at 200, and the client hid
+    the 422 by silently running the blocking call instead."""
+    with client.stream(
+        "POST", "/api/dashboard/run-batch/stream",
+        params={"count": 500, "run_scheduler": "false"},
+    ) as response:
+        assert response.status_code == 200
+    assert client.post("/api/dashboard/run-batch/stream", params={"count": 501}).status_code == 422
+
+
+def test_a_get_no_longer_starts_a_batch():
+    """Starting a batch has side effects, so it is not a GET."""
+    assert client.get("/api/dashboard/run-batch/stream").status_code == 405
+
+
+def test_a_stopped_batch_skips_events_it_has_not_started():
+    from app.api.batch import _execute_batch
+    from app.services import arm_pipeline, isolated_store
+
+    store = isolated_store()
+    summary = _execute_batch(
+        20, 3, False, False, arm_pipeline(store, live_llm=False),
+        state_store=store, should_stop=lambda: True,
+    )
+    assert summary["transactions_processed"] == 0
