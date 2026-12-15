@@ -286,6 +286,10 @@ advisor are deterministic, so it is 1.0, which supports no off-policy estimate;
 the bandit logs its real propensities. Exploration in production would mean
 randomising how customers are treated and is not switched on.
 
+Pitch: every number in `docs/PITCH.md` sits in one generated block written by
+`python -m app.evaluation.pitch --write`; `tests/test_pitch.py` regenerates it
+and fails on any drift, so CI rejects a hand-edited or stale figure.
+
 LLM eval set: `tests/fixtures/llm_eval_set.json` replays explainer and advisor
 replies through the real parsers in CI. They are hand-written, not recorded
 from the model; recorded replies can be added once a live run exists.
