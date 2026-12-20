@@ -1,4 +1,6 @@
-# One-click backend deploy on Render's free plan.
+# One-click backend deploy on Render's free plan, as a native Python service
+# (the live one runs this way). The Dockerfile is for other container hosts
+# and CI's Docker smoke test; Render does not use it.
 #
 # The free plan has an ephemeral filesystem and cannot attach a disk
 # (https://render.com/docs/free), so the SQLite audit log and idempotency
@@ -12,9 +14,20 @@
 services:
   - type: web
     name: reflow-api
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
+    runtime: python
+    rootDir: backend
+    region: oregon
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    # Render sets FORWARDED_ALLOW_IPS=* for Python, so uvicorn would believe a
+    # client-sent X-Forwarded-For and the per-IP rate limits could be dodged.
+    # Trust only Render's private hops and Cloudflare's edge (its published
+    # ranges, https://www.cloudflare.com/ips/); uvicorn then takes the first
+    # address left of them, which is the real client. Re-check the list if
+    # Cloudflare changes it.
+    startCommand: >-
+      uvicorn app.main:app --host 0.0.0.0 --port $PORT
+      --forwarded-allow-ips 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,127.0.0.1,::1,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32
     plan: free
     healthCheckPath: /health/ready
     envVars:

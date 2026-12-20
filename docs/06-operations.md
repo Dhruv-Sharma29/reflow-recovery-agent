@@ -155,7 +155,8 @@ at build time, so changing them later does nothing without a redeploy.
 **API → a long-lived container**, *not* Vercel serverless. The audit log and
 idempotency ledger are SQLite files, so durable state needs a mounted disk.
 
-`backend/Dockerfile` and `backend/render.yaml` deploy to Render's **free** plan.
+`backend/render.yaml` deploys to Render's **free** plan as a native Python
+service; `backend/Dockerfile` is for other container hosts and CI's smoke test.
 Free services cannot attach a disk and have an ephemeral filesystem
 ([Render docs](https://render.com/docs/free)), so state is wiped on every
 restart and redeploy. That is fine for the mock-executor demo and not for real
